@@ -5,17 +5,31 @@
 docktop puts an arrow-key container list beside live CPU, memory, network and
 block-I/O charts. Inspect container details, logs and processes, or manage
 containers from a confirmed action menu. It runs in a terminal on Linux, macOS
-and Windows.
+and Windows, with host totals and per-container charts visible side by side.
+
+**[Download the latest release](https://github.com/M1XZG/docktop/releases/latest)**
+for your OS and architecture. No Go installation is needed to run a release.
 
 [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Licence](LICENSE)
 
 ![docktop demo showing container metrics and charts](docs/images/docktop-demo.png)
 
-The screenshot uses simulated data. Try the interface without Docker or runC:
+The screenshot uses simulated data. After extracting a release, try the
+interface without Docker or runC:
 
 ```sh
-go run ./cmd/docktop --demo
+./docktop --demo
 ```
+
+In Windows PowerShell:
+
+```powershell
+.\docktop.exe --demo
+```
+
+The dashboard needs a terminal at least **80 columns by 34 rows**. To connect
+to Docker, install its CLI and use an Engine supporting API 1.41 or newer.
+For source builds, expand **Run from source** below.
 
 The visual style takes cues from btop and gputaskman. docktop is a separate
 implementation and uses no copied code or artwork.
@@ -38,12 +52,17 @@ On Linux or macOS, set `VERSION` to the release you want, then download,
 verify and install the archive:
 
 ```sh
-VERSION=0.4.2
+VERSION=0.4.3
 OS=linux        # use darwin on macOS
 ARCH=amd64      # or arm64
-curl -LO "https://github.com/M1XZG/docktop/releases/download/v${VERSION}/docktop_${VERSION}_${OS}_${ARCH}.tar.gz"
-curl -LO "https://github.com/M1XZG/docktop/releases/download/v${VERSION}/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+ASSET="docktop_${VERSION}_${OS}_${ARCH}.tar.gz"
+curl -fLO "https://github.com/M1XZG/docktop/releases/download/v${VERSION}/${ASSET}"
+curl -fLO "https://github.com/M1XZG/docktop/releases/download/v${VERSION}/checksums.txt"
+if [ "$OS" = darwin ]; then
+  grep " ${ASSET}$" checksums.txt | shasum -a 256 -c -
+else
+  grep " ${ASSET}$" checksums.txt | sha256sum -c -
+fi
 tar -xzf "docktop_${VERSION}_${OS}_${ARCH}.tar.gz" docktop
 sudo install docktop /usr/local/bin/
 ```
@@ -62,6 +81,9 @@ Windows Terminal or PowerShell.
 GoReleaser publishes assets when a `v*` tag is pushed. Running the Release
 workflow manually produces a snapshot build as a workflow artifact without
 publishing it.
+
+CI tests the project on Linux, macOS and Windows. Live Docker sampling has
+been exercised on Linux; native macOS testing is still needed.
 
 </details>
 
