@@ -13,14 +13,16 @@ and Windows, with host totals and per-container charts visible side by side.
 
 **[Download the latest release](https://github.com/M1XZG/docktop/releases/latest)**
 for your OS and architecture. No Go installation is needed to run a release.
-Homebrew users can install a source-built version from the
-[M1XZG tap](https://github.com/M1XZG/homebrew-tap). First trust the formula so
-Homebrew can load its build instructions:
+
+On macOS or Linux, install from the
+[M1XZG third-party Homebrew tap](https://github.com/M1XZG/homebrew-tap):
 
 ```sh
-brew trust --formula m1xzg/tap/docktop
 brew install m1xzg/tap/docktop
 ```
+
+Homebrew adds the tap automatically, trusts only the docktop formula and
+builds from source. Go is needed at build time only.
 
 [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Licence](LICENSE)
 
