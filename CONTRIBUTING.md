@@ -7,7 +7,7 @@ behaviour before you build it.
 
 ## Run it locally
 
-Use Go 1.18 or newer. Demo mode is usually enough to work on the dashboard
+Use Go 1.26 or newer. Demo mode is usually enough to work on the dashboard
 and does not need a Docker socket, credentials or administrator access:
 
 ```sh
