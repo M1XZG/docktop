@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ type Docker struct {
 	prefix, label string
 	args          []string
 	previous      map[string]dockerStats
+	local         bool
 }
 
 func NewDocker(ctx context.Context, dockerContext string) (*Docker, error) {
@@ -47,7 +49,36 @@ func NewDocker(ctx context.Context, dockerContext string) (*Docker, error) {
 		return nil, fmt.Errorf("Docker API 1.41 or newer is required, got %q", version.APIVersion)
 	}
 	d.prefix = fmt.Sprintf("/v%d.%d", major, minor)
+	d.local = localEndpoint(dockerEndpoint(ctx, dockerContext))
 	return d, nil
+}
+
+// dockerEndpoint resolves the daemon address the CLI will use, following the
+// same precedence: an explicit context, then DOCKER_HOST, then the active context.
+func dockerEndpoint(ctx context.Context, dockerContext string) string {
+	if dockerContext == "" {
+		if host := os.Getenv("DOCKER_HOST"); host != "" {
+			return host
+		}
+	}
+	args := []string{"context", "inspect", "--format", "{{.Endpoints.docker.Host}}"}
+	if dockerContext != "" {
+		args = append(args, dockerContext)
+	}
+	out, err := exec.CommandContext(ctx, "docker", args...).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// System describes this machine only when the engine runs on it; a remote
+// engine's host cannot be measured through the Docker API.
+func (d *Docker) System(context.Context) (System, error) {
+	if !d.local {
+		return System{}, fmt.Errorf("%w for a remote engine", ErrSystemUnavailable)
+	}
+	return LocalSystem()
 }
 
 func (d *Docker) Name() string { return d.label }

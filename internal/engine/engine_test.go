@@ -2,6 +2,8 @@ package engine
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -190,5 +192,51 @@ func TestCleanRemovesTerminalControls(t *testing.T) {
 	got := Clean("\x1b[31mred\x1b[0m\x00\x1b]0;title\x07")
 	if got != "red" || strings.ContainsAny(got, "\x1b\x00") {
 		t.Fatalf("Clean returned %q", got)
+	}
+}
+
+func TestReadProcParsesHostCounters(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"stat":    "cpu  100 5 50 800 20 3 2 0 7 0\ncpu0 50 2 25 400 10 1 1 0 0 0\ncpu1 50 3 25 400 10 2 1 0 0 0\nintr 1 2\n",
+		"meminfo": "MemTotal:       16384000 kB\nMemFree:         1000 kB\nMemAvailable:    8192000 kB\nSwapTotal:       2048000 kB\nSwapFree:        1024000 kB\n",
+		"loadavg": "0.50 0.40 0.30 1/200 999\n",
+		"uptime":  "90061.52 1000.00\n",
+		"net/dev": "Inter-|   Receive\n face |bytes packets errs drop fifo frame compressed multicast|bytes\n" +
+			"    lo: 9999 1 0 0 0 0 0 0 9999 1 0 0 0 0 0 0\n  eth0: 1000 10 0 0 0 0 0 0 400 4 0 0 0 0 0 0\n" +
+			"wlan0: 24 1 0 0 0 0 0 0 6 1 0 0 0 0 0 0\nveth12ab: 5555 1 0 0 0 0 0 0 5555 1 0 0 0 0 0 0\ndocker0: 7 1 0 0 0 0 0 0 7 1 0 0 0 0 0 0\n",
+	}
+	if err := os.Mkdir(filepath.Join(root, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := readProc(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.CPUs != 2 || s.CPUTotal != 980 || s.CPUBusy != 160 {
+		t.Errorf("cpu: %d CPUs, busy %d of %d", s.CPUs, s.CPUBusy, s.CPUTotal)
+	}
+	if s.MemTotal != 16384000*1024 || s.MemAvailable != 8192000*1024 || s.SwapTotal-s.SwapFree != 1024000*1024 {
+		t.Errorf("memory: %+v", s)
+	}
+	if s.Load != [3]float64{0.5, 0.4, 0.3} || s.Uptime != 90061*time.Second {
+		t.Errorf("load %v uptime %v", s.Load, s.Uptime)
+	}
+	if s.Rx != 1024 || s.Tx != 406 {
+		t.Errorf("net should skip lo, veth and docker0: rx %d tx %d", s.Rx, s.Tx)
+	}
+}
+
+func TestLocalEndpoint(t *testing.T) {
+	for host, want := range map[string]bool{"unix:///var/run/docker.sock": true, "npipe:////./pipe/docker_engine": true,
+		"ssh://me@box": false, "tcp://10.0.0.5:2376": false, "": false} {
+		if got := localEndpoint(host); got != want {
+			t.Errorf("localEndpoint(%q) = %v, want %v", host, got, want)
+		}
 	}
 }

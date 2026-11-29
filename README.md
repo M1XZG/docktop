@@ -116,11 +116,25 @@ reported memory limit, or the share of host memory when there is none. Network
 and disk charts show rates derived from raw counter differences. The dashboard
 retains up to 120 samples per visible container.
 
-The header shows the Docker host's name, Engine version, CPU count and memory,
-plus the combined CPU, memory and network use of all containers. Chart footers
-add the CPU user/kernel split and throttling, the anonymous and file-cache
-memory split, packet rates with error and drop counts, and IOPS where the
-runtime reports them.
+The status lines at the top borrow the idea from
+[dtop](https://github.com/amir20/dtop). Below the title sit up to two rows of
+gauges. The System row describes the machine docktop runs on: overall CPU and
+memory with bar gauges, load average, network traffic, swap and uptime. The
+Docker row (runC on that backend) totals your containers: how many are up,
+their combined CPU and memory as a share of the engine's capacity, network
+traffic and disk I/O. Bars turn amber from 60% and red from 85%. On narrow
+terminals the less important figures drop off so each row stays on one line.
+
+The System row reads Linux `/proc`, so it only appears on Linux and only when
+the engine is on the same machine (a `unix://` or `npipe://` endpoint). With a
+remote context such as `ssh://` or `tcp://`, figures from the local machine
+would describe the wrong host, so docktop leaves the row out. With Docker
+Desktop the engine lives in a small VM, so the System row describes your own
+machine (or WSL distribution) rather than that VM.
+
+Chart footers add the CPU user/kernel split and throttling, the anonymous and
+file-cache memory split, packet rates with error and drop counts, and IOPS
+where the runtime reports them.
 
 The Details tab lists the container's configured limits (CPU, memory, swap,
 PIDs, OOM killer) and runtime settings (user, working directory, network mode,

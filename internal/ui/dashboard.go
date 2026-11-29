@@ -36,6 +36,9 @@ type Dashboard struct {
 	selectedID, tab, message            string
 	details                             engine.Details
 	host                                engine.Host
+	system                              systemView
+	rawSystem                           engine.System
+	headerRows                          int
 	detailErr                           string
 	detailAt                            time.Time
 	detailGeneration, contentGeneration int
@@ -89,6 +92,7 @@ func New(backend engine.Backend, options Options) *Dashboard {
 		w, h := screen.Size()
 		if w != d.lastWidth {
 			d.lastWidth = w
+			d.renderHeader()
 			if w < 95 {
 				d.body.SetDirection(tview.FlexRow)
 				d.body.ResizeItem(d.table, 8, 0)
@@ -129,10 +133,20 @@ func (d *Dashboard) poll(ctx context.Context) {
 		request, cancel := context.WithTimeout(ctx, 12*time.Second)
 		items, err := d.backend.Snapshot(request)
 		cancel()
+		var system engine.System
+		systemErr := engine.ErrSystemUnavailable
+		if r, ok := d.backend.(engine.SystemReporter); ok {
+			request, cancel = context.WithTimeout(ctx, 5*time.Second)
+			system, systemErr = r.System(request)
+			cancel()
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		d.app.QueueUpdateDraw(func() {
+			if systemErr == nil {
+				d.applySystem(system)
+			}
 			if err != nil {
 				d.message = "Connection error: " + engine.Clean(err.Error())
 			} else {
@@ -367,41 +381,13 @@ func (d *Dashboard) loadContent() {
 	}()
 }
 
+func (d *Dashboard) applySystem(s engine.System) {
+	d.system = deriveSystem(s, d.rawSystem)
+	d.rawSystem = s
+}
+
 func (d *Dashboard) render() {
-	running := 0
-	var cpu, mem, rx, tx float64
-	failures := 0
-	for _, c := range d.containers {
-		if c.State == "running" {
-			running++
-		}
-		cpu += c.Metrics.CPU
-		mem += float64(c.Metrics.Memory)
-		if c.Metrics.Error != "" {
-			failures++
-		}
-		if h := d.histories[c.ID]; h != nil && c.Metrics.NetworkAvailable {
-			p := h.latest()
-			rx += p.Rx
-			tx += p.Tx
-		}
-	}
-	mode := ""
-	if d.options.ReadOnly {
-		mode = " · READ ONLY"
-	}
-	host := ""
-	cpuText, memText := fmt.Sprintf("CPU %.1f%%", cpu), "RAM "+engine.Bytes(mem)
-	if d.host.CPUs > 0 {
-		host = fmt.Sprintf(" · %s · Engine %s · %d CPUs · %s", d.host.Name, d.host.Version, d.host.CPUs, engine.Bytes(float64(d.host.Memory)))
-		cpuText += fmt.Sprintf(" (%.1f%% of host)", cpu/float64(d.host.CPUs))
-	}
-	if d.host.Memory > 0 {
-		memText += fmt.Sprintf(" (%.1f%% of host)", mem/float64(d.host.Memory)*100)
-	}
-	d.header.SetText(fmt.Sprintf("[::b] DOCKTOP %s [::-]  %s%s%s\n %d running / %d total · %s · %s · NET ↓%s ↑%s · %d metric errors",
-		safe(d.options.Version), safe(d.backend.Name()), safe(host), mode, running, len(d.containers), cpuText, memText,
-		compactRate(rx), compactRate(tx), failures))
+	d.renderHeader()
 	d.footer.SetText(" ↑↓ select  Enter actions  1-4 tabs  z zoom  / filter  s sort  a active  t theme  ? help  q quit\n " + safe(d.message))
 	d.renderSelected()
 }
