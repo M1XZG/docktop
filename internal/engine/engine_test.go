@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,7 +45,7 @@ func TestDockerMetricsFromRawCounters(t *testing.T) {
 		"blkio_stats":{"io_service_bytes_recursive":[{"op":"read","value":12},{"op":"write","value":34}],"io_serviced_recursive":null},
 		"pids_stats":{"current":14,"limit":18446744073709551615}}`)
 
-	got := dockerMetrics(next, base)
+	got := dockerMetrics(next, base.sample())
 	if !got.CPUAvailable || got.CPU != 100 {
 		t.Errorf("CPU = %v (available %v), want 100%%", got.CPU, got.CPUAvailable)
 	}
@@ -83,7 +85,7 @@ func TestDockerThrottlingSwapAndOpsOnCgroupV1(t *testing.T) {
 		"memory_stats":{"usage":50,"limit":100,"stats":{"total_rss":20,"total_cache":25,"total_swap":8,"total_pgfault":3,"total_pgmajfault":1}},
 		"blkio_stats":{"io_serviced_recursive":[{"op":"Read","value":5},{"op":"Write","value":6},{"op":"Total","value":11}]},
 		"pids_stats":{"current":2,"limit":64}}`)
-	got := dockerMetrics(next, base)
+	got := dockerMetrics(next, base.sample())
 	if !got.ThrottleQuota || got.Throttled != 25 || got.ThrottledTime != 900 {
 		t.Errorf("throttled = %v%% / %d ns (quota %v), want 25%% / 900", got.Throttled, got.ThrottledTime, got.ThrottleQuota)
 	}
@@ -126,9 +128,13 @@ func TestCountAddsThousandsSeparators(t *testing.T) {
 }
 
 func TestDockerCPUCounterResetRemainsUnavailable(t *testing.T) {
-	got := dockerMetrics(dockerStats{Read: time.Now()}, dockerStats{Read: time.Now().Add(-time.Second)})
-	if got.CPUAvailable {
-		t.Fatal("CPU should be unavailable when the system counter did not advance")
+	base := cpuSample{at: time.Unix(1, 0), total: 10, system: 100}
+	for _, counters := range [][2]uint64{{12, 100}, {9, 110}} {
+		next := dockerStats{Read: time.Unix(2, 0)}
+		next.CPU.Online, next.CPU.CPUUsage.Total, next.CPU.System = 2, counters[0], counters[1]
+		if dockerMetrics(next, base).CPUAvailable {
+			t.Errorf("CPU available after invalid counter delta: %v", counters)
+		}
 	}
 }
 
@@ -141,7 +147,7 @@ func TestDockerCPUFallsBackToPerCPUUsageCount(t *testing.T) {
 	next.Read = time.Unix(2, 0)
 	next.CPU.System = 2_000_000_000
 	next.CPU.CPUUsage.Total = 250_000_000
-	got := dockerMetrics(next, base)
+	got := dockerMetrics(next, base.sample())
 	if !got.CPUAvailable || got.CPU != 50 {
 		t.Fatalf("CPU = %v (available %v), want 50%% from two per-CPU counters", got.CPU, got.CPUAvailable)
 	}
@@ -160,7 +166,7 @@ func TestRuncStatsDecodeAndCalculateMetrics(t *testing.T) {
 	previous := runcEvent{At: time.Unix(0, 0)}
 	previous.Data.CPU.Usage.Total = 100_000_000
 	previous.Data.CPU.Usage.User = 100_000_000
-	got := runcMetrics(current, previous)
+	got := runcMetrics(current, previous.sample())
 	if !got.CPUSplit || got.CPUUser != 10 || got.CPUKernel != 10 || got.PIDsLimit != 50 {
 		t.Errorf("runC split = %v / %v (available %v), PID limit %d", got.CPUUser, got.CPUKernel, got.CPUSplit, got.PIDsLimit)
 	}
@@ -172,6 +178,38 @@ func TestRuncStatsDecodeAndCalculateMetrics(t *testing.T) {
 	}
 	if !got.DiskAvailable || got.Read != 70 || got.Write != 30 {
 		t.Errorf("runC disk = %d / %d (available %v)", got.Read, got.Write, got.DiskAvailable)
+	}
+}
+
+func TestCappedBufferDrainsStream(t *testing.T) {
+	b := &cappedBuffer{limit: 5}
+	n, err := io.Copy(b, io.LimitReader(strings.NewReader("firstsecond"), 11))
+	if err != nil || n != 11 || b.buf.String() != "first" {
+		t.Fatalf("copied %d bytes, retained %q: %v", n, b.buf.String(), err)
+	}
+}
+
+func TestCancelledSnapshotKeepsBaseline(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	history := map[string]cpuSample{"api": {total: 10}}
+	rows, err := collect(ctx, []Container{{ID: "api", State: "paused"}}, &history, func(_ string, prev cpuSample) (Metrics, cpuSample, error) {
+		cancel()
+		return Metrics{}, cpuSample{total: prev.total + 1}, nil
+	})
+	if err != context.Canceled || rows != nil || history["api"].total != 10 {
+		t.Fatalf("cancelled poll returned %v, %v; baseline now %v", rows, err, history)
+	}
+}
+
+func TestDemoSystemReadsDoNotAdvanceCPU(t *testing.T) {
+	d := &Demo{}
+	ctx := context.Background()
+	d.Snapshot(ctx)
+	a, _ := d.System(ctx)
+	b, _ := d.System(ctx)
+	if a.CPUBusy == 0 || a.CPUBusy != b.CPUBusy || a.CPUTotal != b.CPUTotal {
+		t.Fatalf("repeated reads returned different CPU samples: %v, %v", a, b)
 	}
 }
 

@@ -23,6 +23,7 @@ jobs:
           go-version: ${{ matrix.go-version }}
           cache: true
       - name: Check formatting
+        if: matrix.os == 'ubuntu-latest' && matrix.go-version == 'stable'
         shell: bash
         run: |
           unformatted=$(gofmt -l cmd internal)

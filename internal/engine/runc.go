@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
-	"strings"
-	"sync"
 	"time"
 )
 
 type Runc struct {
 	args     []string
-	previous map[string]runcEvent
+	previous map[string]cpuSample
 }
 
 func NewRunc(root string) (*Runc, error) {
@@ -27,7 +25,7 @@ func NewRunc(root string) (*Runc, error) {
 	if root != "" {
 		args = append(args, "--root", root)
 	}
-	return &Runc{args: args, previous: map[string]runcEvent{}}, nil
+	return &Runc{args: args}, nil
 }
 func (r *Runc) Name() string                           { return "runC" }
 func (r *Runc) Close()                                 {}
@@ -37,9 +35,9 @@ func (r *Runc) cli(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 type runcState struct {
-	ID, Status, Bundle, Rootfs, Owner string
-	Pid                               int
-	Created                           time.Time
+	ID, Status, Bundle, Rootfs string
+	Pid                        int
+	Created                    time.Time
 }
 type runcEvent struct {
 	Type string
@@ -52,20 +50,21 @@ type runcEvent struct {
 		Memory struct {
 			Usage struct{ Usage, Limit uint64 }
 			Swap  *struct{ Usage uint64 }
-			Cache uint64
 			Raw   map[string]uint64
 		}
 		Pids  struct{ Current, Limit uint64 }
 		Blkio struct {
-			Bytes []struct {
-				Op    string
-				Value uint64
-			} `json:"ioServiceBytesRecursive"`
+			Bytes blockIO `json:"ioServiceBytesRecursive"`
 		}
 	}
 }
 
-func runcMetrics(s, previous runcEvent) Metrics {
+func (s *runcEvent) sample() cpuSample {
+	u, t := s.Data.CPU.Usage, s.Data.CPU.Throttling
+	return cpuSample{at: s.At, total: u.Total, user: u.User, kernel: u.Kernel, periods: t.Periods, throttled: t.ThrottledPeriods}
+}
+
+func runcMetrics(s runcEvent, previous cpuSample) Metrics {
 	m := Metrics{At: s.At, Memory: s.Data.Memory.Usage.Usage, MemoryRaw: s.Data.Memory.Usage.Usage,
 		MemoryLimit: unlimited(s.Data.Memory.Usage.Limit), MemoryAvailable: true, PIDs: s.Data.Pids.Current,
 		PIDsLimit: unlimited(s.Data.Pids.Limit), DiskAvailable: s.Data.Blkio.Bytes != nil}
@@ -74,32 +73,18 @@ func runcMetrics(s, previous runcEvent) Metrics {
 		// cgroup v1 reports memory+swap combined; v2 reports swap alone.
 		m.Swap, m.SwapAvailable = sw.Usage-s.Data.Memory.Usage.Usage, true
 	}
-	t, pt := s.Data.CPU.Throttling, previous.Data.CPU.Throttling
-	throttle(&m, t.Periods, t.ThrottledPeriods, t.ThrottledTime, pt.Periods, pt.ThrottledPeriods, !previous.At.IsZero())
-	cache := s.Data.Memory.Raw["total_inactive_file"]
-	if cache == 0 {
-		cache = s.Data.Memory.Raw["inactive_file"]
-	}
-	if cache <= m.Memory {
-		m.Memory -= cache
-	}
-	if !previous.At.IsZero() && s.Data.CPU.Usage.Total >= previous.Data.CPU.Usage.Total && s.At.After(previous.At) {
-		seconds := s.At.Sub(previous.At).Seconds()
-		u, p := s.Data.CPU.Usage, previous.Data.CPU.Usage
-		m.CPU = Rate(u.Total, p.Total, seconds) / 1e7
+	t := s.Data.CPU.Throttling
+	throttle(&m, t.Periods, t.ThrottledPeriods, t.ThrottledTime, previous.periods, previous.throttled, !previous.at.IsZero())
+	if !previous.at.IsZero() && s.Data.CPU.Usage.Total >= previous.total && s.At.After(previous.at) {
+		seconds := s.At.Sub(previous.at).Seconds()
+		u := s.Data.CPU.Usage
+		m.CPU = Rate(u.Total, previous.total, seconds) / 1e7
 		m.CPUAvailable = true
-		if u.User >= p.User && u.Kernel >= p.Kernel && u.User+u.Kernel > 0 {
-			m.CPUUser, m.CPUKernel, m.CPUSplit = Rate(u.User, p.User, seconds)/1e7, Rate(u.Kernel, p.Kernel, seconds)/1e7, true
+		if u.User >= previous.user && u.Kernel >= previous.kernel && u.User+u.Kernel > 0 {
+			m.CPUUser, m.CPUKernel, m.CPUSplit = Rate(u.User, previous.user, seconds)/1e7, Rate(u.Kernel, previous.kernel, seconds)/1e7, true
 		}
 	}
-	for _, b := range s.Data.Blkio.Bytes {
-		switch strings.ToLower(b.Op) {
-		case "read":
-			m.Read += b.Value
-		case "write":
-			m.Write += b.Value
-		}
-	}
+	m.Read, m.Write = s.Data.Blkio.Bytes.sum()
 	return m
 }
 
@@ -113,54 +98,31 @@ func (r *Runc) Snapshot(ctx context.Context) ([]Container, error) {
 		return nil, err
 	}
 	result := make([]Container, len(list))
-	next := map[string]runcEvent{}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	slots := make(chan struct{}, 6)
 	for i, s := range list {
 		image := s.Rootfs
 		if image == "" {
 			image = "OCI bundle (runC)"
 		}
 		result[i] = Container{ID: s.ID, Name: s.ID, Image: image, Group: s.Bundle, State: s.Status, Status: s.Status, Created: s.Created}
-		if s.Status != "running" && s.Status != "paused" {
-			continue
-		}
-		wg.Add(1)
-		go func(i int, id string) {
-			defer wg.Done()
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-slots }()
-			if e := validID(id); e != nil {
-				result[i].Metrics.Error = e.Error()
-				return
-			}
-			b, e := r.cli(ctx, "events", "--stats", id)
-			var s runcEvent
-			if e == nil {
-				e = json.Unmarshal(b, &s)
-			}
-			if e == nil && s.Type != "stats" {
-				e = fmt.Errorf("runC did not return a stats event")
-			}
-			if e != nil {
-				result[i].Metrics.Error = e.Error()
-				return
-			}
-			s.At = time.Now()
-			result[i].Metrics = runcMetrics(s, r.previous[id])
-			mu.Lock()
-			next[id] = s
-			mu.Unlock()
-		}(i, s.ID)
 	}
-	wg.Wait()
-	r.previous = next
-	return result, nil
+	return collect(ctx, result, &r.previous, func(id string, prev cpuSample) (Metrics, cpuSample, error) {
+		if err := validID(id); err != nil {
+			return Metrics{}, cpuSample{}, err
+		}
+		b, err := r.cli(ctx, "events", "--stats", id)
+		var s runcEvent
+		if err == nil {
+			err = json.Unmarshal(b, &s)
+		}
+		if err == nil && s.Type != "stats" {
+			err = fmt.Errorf("runC did not return a stats event")
+		}
+		if err != nil {
+			return Metrics{}, cpuSample{}, err
+		}
+		s.At = time.Now()
+		return runcMetrics(s, prev), s.sample(), nil
+	})
 }
 func (r *Runc) Inspect(ctx context.Context, id string) (Details, error) {
 	if err := validID(id); err != nil {

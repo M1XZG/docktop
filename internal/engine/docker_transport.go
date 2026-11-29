@@ -30,8 +30,6 @@ func dockerTransport(args []string) *http.Transport {
 				input.Close()
 				return nil, err
 			}
-			stderr := &cappedBuffer{limit: 4096}
-			cmd.Stderr = stderr
 			if err = ctx.Err(); err == nil {
 				err = cmd.Start()
 			}
@@ -40,12 +38,7 @@ func dockerTransport(args []string) *http.Transport {
 				output.Close()
 				return nil, err
 			}
-			c := &stdioConn{input: input, output: output, cmd: cmd, done: make(chan struct{})}
-			go func() {
-				_ = cmd.Wait()
-				close(c.done)
-			}()
-			return c, nil
+			return &stdioConn{input: input, output: output, cmd: cmd}, nil
 		},
 	}
 }
@@ -54,7 +47,6 @@ type stdioConn struct {
 	input  io.WriteCloser
 	output io.ReadCloser
 	cmd    *exec.Cmd
-	done   chan struct{}
 	once   sync.Once
 }
 
@@ -64,11 +56,8 @@ func (c *stdioConn) Close() error {
 	c.once.Do(func() {
 		_ = c.input.Close()
 		_ = c.output.Close()
-		select {
-		case <-c.done:
-		default:
-			_ = c.cmd.Process.Kill()
-		}
+		_ = c.cmd.Process.Kill()
+		_ = c.cmd.Wait()
 	})
 	return nil
 }
