@@ -85,11 +85,35 @@ type dockerContainer struct {
 
 type dockerCPU struct {
 	CPUUsage struct {
-		Total uint64   `json:"total_usage"`
-		CPUs  []uint64 `json:"percpu_usage"`
+		Total  uint64   `json:"total_usage"`
+		CPUs   []uint64 `json:"percpu_usage"`
+		Kernel uint64   `json:"usage_in_kernelmode"`
+		User   uint64   `json:"usage_in_usermode"`
 	} `json:"cpu_usage"`
-	System uint64 `json:"system_cpu_usage"`
-	Online uint64 `json:"online_cpus"`
+	System     uint64 `json:"system_cpu_usage"`
+	Online     uint64 `json:"online_cpus"`
+	Throttling struct {
+		Periods   uint64 `json:"periods"`
+		Throttled uint64 `json:"throttled_periods"`
+		Time      uint64 `json:"throttled_time"`
+	} `json:"throttling_data"`
+}
+
+type dockerBlkio []struct {
+	Op    string
+	Value uint64
+}
+
+func (b dockerBlkio) sum() (read, write uint64) {
+	for _, x := range b {
+		switch strings.ToLower(x.Op) {
+		case "read":
+			read += x.Value
+		case "write":
+			write += x.Value
+		}
+	}
+	return read, write
 }
 
 type dockerStats struct {
@@ -100,25 +124,31 @@ type dockerStats struct {
 		Stats        map[string]uint64
 	} `json:"memory_stats"`
 	Networks map[string]struct {
-		Rx uint64 `json:"rx_bytes"`
-		Tx uint64 `json:"tx_bytes"`
+		Rx        uint64 `json:"rx_bytes"`
+		Tx        uint64 `json:"tx_bytes"`
+		RxPackets uint64 `json:"rx_packets"`
+		TxPackets uint64 `json:"tx_packets"`
+		RxErrors  uint64 `json:"rx_errors"`
+		TxErrors  uint64 `json:"tx_errors"`
+		RxDropped uint64 `json:"rx_dropped"`
+		TxDropped uint64 `json:"tx_dropped"`
 	}
 	Blkio struct {
-		Bytes []struct {
-			Op    string
-			Value uint64
-		} `json:"io_service_bytes_recursive"`
+		Bytes dockerBlkio `json:"io_service_bytes_recursive"`
+		Ops   dockerBlkio `json:"io_serviced_recursive"`
 	} `json:"blkio_stats"`
-	Pids struct{ Current uint64 } `json:"pids_stats"`
+	Pids struct{ Current, Limit uint64 } `json:"pids_stats"`
 }
 
 func dockerMetrics(s dockerStats, previous dockerStats) Metrics {
-	m := Metrics{At: s.Read, Memory: s.Memory.Usage, MemoryLimit: s.Memory.Limit,
+	m := Metrics{At: s.Read, Memory: s.Memory.Usage, MemoryRaw: s.Memory.Usage, MemoryLimit: s.Memory.Limit,
 		MemoryAvailable: s.Memory.Limit > 0, NetworkAvailable: len(s.Networks) > 0,
-		DiskAvailable: s.Blkio.Bytes != nil, PIDs: s.Pids.Current}
+		DiskAvailable: s.Blkio.Bytes != nil, OpsAvailable: s.Blkio.Ops != nil,
+		PIDs: s.Pids.Current, PIDsLimit: unlimited(s.Pids.Limit)}
 	if m.At.IsZero() {
 		m.At = time.Now()
 	}
+	memoryBreakdown(&m, s.Memory.Stats)
 	cache := s.Memory.Stats["total_inactive_file"]
 	if cache == 0 {
 		cache = s.Memory.Stats["inactive_file"]
@@ -126,29 +156,55 @@ func dockerMetrics(s dockerStats, previous dockerStats) Metrics {
 	if cache <= m.Memory {
 		m.Memory -= cache
 	}
-	if !previous.Read.IsZero() && s.CPU.System > previous.CPU.System && s.CPU.CPUUsage.Total >= previous.CPU.CPUUsage.Total {
-		cpus := s.CPU.Online
-		if cpus == 0 {
-			cpus = uint64(len(s.CPU.CPUUsage.CPUs))
-		}
-		if cpus > 0 {
-			m.CPU = float64(s.CPU.CPUUsage.Total-previous.CPU.CPUUsage.Total) / float64(s.CPU.System-previous.CPU.System) * float64(cpus) * 100
-			m.CPUAvailable = true
+	cpus := s.CPU.Online
+	if cpus == 0 {
+		cpus = uint64(len(s.CPU.CPUUsage.CPUs))
+	}
+	m.OnlineCPUs = cpus
+	if !previous.Read.IsZero() && s.CPU.System > previous.CPU.System && s.CPU.CPUUsage.Total >= previous.CPU.CPUUsage.Total && cpus > 0 {
+		scale := float64(cpus) * 100 / float64(s.CPU.System-previous.CPU.System)
+		m.CPU = float64(s.CPU.CPUUsage.Total-previous.CPU.CPUUsage.Total) * scale
+		m.CPUAvailable = true
+		u, k := s.CPU.CPUUsage, previous.CPU.CPUUsage
+		if u.User >= k.User && u.Kernel >= k.Kernel && u.User+u.Kernel > 0 {
+			m.CPUUser = float64(u.User-k.User) * scale
+			m.CPUKernel = float64(u.Kernel-k.Kernel) * scale
+			m.CPUSplit = true
 		}
 	}
-	for _, n := range s.Networks {
+	t, pt := s.CPU.Throttling, previous.CPU.Throttling
+	throttle(&m, t.Periods, t.Throttled, t.Time, pt.Periods, pt.Throttled, !previous.Read.IsZero())
+	names := make([]string, 0, len(s.Networks))
+	for name := range s.Networks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		n := s.Networks[name]
+		m.Interfaces = append(m.Interfaces, Interface{Name: name, Rx: n.Rx, Tx: n.Tx, RxPackets: n.RxPackets, TxPackets: n.TxPackets,
+			RxErrors: n.RxErrors, TxErrors: n.TxErrors, RxDropped: n.RxDropped, TxDropped: n.TxDropped})
 		m.Rx += n.Rx
 		m.Tx += n.Tx
+		m.RxPackets += n.RxPackets
+		m.TxPackets += n.TxPackets
+		m.RxErrors += n.RxErrors
+		m.TxErrors += n.TxErrors
+		m.RxDropped += n.RxDropped
+		m.TxDropped += n.TxDropped
 	}
-	for _, b := range s.Blkio.Bytes {
-		switch strings.ToLower(b.Op) {
-		case "read":
-			m.Read += b.Value
-		case "write":
-			m.Write += b.Value
-		}
-	}
+	m.Read, m.Write = s.Blkio.Bytes.sum()
+	m.ReadOps, m.WriteOps = s.Blkio.Ops.sum()
 	return m
+}
+
+func (d *Docker) HostInfo(ctx context.Context) (Host, error) {
+	var info struct {
+		Name, ServerVersion string
+		NCPU, Images        int
+		MemTotal            uint64
+	}
+	err := d.request(ctx, "GET", "/info", &info)
+	return Host{Name: info.Name, Version: info.ServerVersion, CPUs: info.NCPU, Memory: info.MemTotal, Images: info.Images}, err
 }
 
 func (d *Docker) Snapshot(ctx context.Context) ([]Container, error) {
@@ -196,36 +252,160 @@ func (d *Docker) Snapshot(ctx context.Context) ([]Container, error) {
 	return containers, nil
 }
 
-func (d *Docker) Inspect(ctx context.Context, id string) (Details, error) {
-	var x struct {
-		ID           string `json:"Id"`
-		Created      string
-		RestartCount int
-		Path         string
-		Args         []string
-		Config       struct{ Image string }
-		State        struct {
-			Pid       int
-			StartedAt string
-			Health    *struct{ Status string }
-		}
-		HostConfig struct{ RestartPolicy struct{ Name string } }
-		Mounts     []struct {
-			Source, Destination string
-			RW                  bool
-		}
-		NetworkSettings struct {
-			Networks map[string]struct{ IPAddress string }
-			Ports    map[string][]struct{ HostIP, HostPort string }
+type dockerInspect struct {
+	ID           string `json:"Id"`
+	Created      string
+	RestartCount int
+	Path         string
+	Args         []string
+	Platform     string
+	Driver       string
+	Config       struct {
+		Image, User, WorkingDir string
+	}
+	State struct {
+		Status    string
+		Pid       int
+		ExitCode  int
+		OOMKilled bool
+		StartedAt string
+		Health    *struct {
+			Status        string
+			FailingStreak int
+			Log           []struct {
+				ExitCode int
+				Output   string
+			}
 		}
 	}
+	HostConfig struct {
+		RestartPolicy                         struct{ Name string }
+		NanoCpus, CpuShares, CpuQuota         int64
+		CpuPeriod                             int64
+		CpusetCpus                            string
+		Memory, MemoryReservation, MemorySwap int64
+		PidsLimit                             *int64
+		OomKillDisable                        *bool
+		Privileged, ReadonlyRootfs            bool
+		NetworkMode                           string
+		CapAdd                                []string
+		LogConfig                             struct{ Type string }
+	}
+	Mounts []struct {
+		Source, Destination string
+		RW                  bool
+	}
+	NetworkSettings struct {
+		Networks map[string]struct{ IPAddress string }
+		Ports    map[string][]struct{ HostIP, HostPort string }
+	}
+}
+
+func dockerLimits(x dockerInspect) []string {
+	h := x.HostConfig
+	cpu := "unlimited"
+	switch {
+	case h.NanoCpus > 0:
+		cpu = fmt.Sprintf("%.2f CPUs", float64(h.NanoCpus)/1e9)
+	case h.CpuQuota > 0:
+		period := h.CpuPeriod
+		if period <= 0 {
+			period = 100000
+		}
+		cpu = fmt.Sprintf("%.2f CPUs (quota %d / period %d µs)", float64(h.CpuQuota)/float64(period), h.CpuQuota, period)
+	}
+	if h.CpusetCpus != "" {
+		cpu += ", pinned to CPUs " + h.CpusetCpus
+	}
+	if h.CpuShares > 0 && h.CpuShares != 1024 {
+		cpu += fmt.Sprintf(", weight %d shares", h.CpuShares)
+	}
+	memory := "unlimited"
+	if h.Memory > 0 {
+		memory = Bytes(float64(h.Memory))
+	}
+	if h.MemoryReservation > 0 {
+		memory += ", soft limit " + Bytes(float64(h.MemoryReservation))
+	}
+	swap := "default (same as memory limit)"
+	switch {
+	case h.MemorySwap < 0:
+		swap = "unlimited"
+	case h.MemorySwap > 0 && h.Memory > 0:
+		swap = Bytes(float64(h.MemorySwap-h.Memory)) + " beyond memory"
+	case h.Memory == 0:
+		swap = "unlimited"
+	}
+	pids := "unlimited"
+	if h.PidsLimit != nil && *h.PidsLimit > 0 {
+		pids = fmt.Sprint(*h.PidsLimit)
+	}
+	oom := "enabled"
+	if h.OomKillDisable != nil && *h.OomKillDisable {
+		oom = "disabled"
+	}
+	return []string{"CPU: " + cpu, "Memory: " + memory, "Swap: " + swap, "PIDs: " + pids, "OOM killer: " + oom}
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func dockerRuntime(x dockerInspect) []string {
+	user := x.Config.User
+	if user == "" {
+		user = "image default (usually root)"
+	}
+	lines := []string{"User: " + user, "Working dir: " + value(x.Config.WorkingDir, "/"),
+		"Network mode: " + value(x.HostConfig.NetworkMode, "default"), "Log driver: " + value(x.HostConfig.LogConfig.Type, "default"),
+		"Platform: " + value(x.Platform, "unknown") + ", storage " + value(x.Driver, "unknown"),
+		"Privileged: " + yesNo(x.HostConfig.Privileged), "Read-only root filesystem: " + yesNo(x.HostConfig.ReadonlyRootfs)}
+	if len(x.HostConfig.CapAdd) > 0 {
+		lines = append(lines, "Added capabilities: "+strings.Join(x.HostConfig.CapAdd, ", "))
+	}
+	if x.State.Status != "running" && x.State.Status != "paused" {
+		lines = append(lines, fmt.Sprintf("Last exit code: %d", x.State.ExitCode))
+	}
+	if x.State.OOMKilled {
+		lines = append(lines, "OOM killed: yes, the kernel killed this container for exceeding its memory limit")
+	}
+	if h := x.State.Health; h != nil {
+		line := fmt.Sprintf("Health checks: %s, failing streak %d", h.Status, h.FailingStreak)
+		if n := len(h.Log); n > 0 {
+			out := strings.TrimSpace(strings.SplitN(Clean(h.Log[n-1].Output), "\n", 2)[0])
+			if len(out) > 100 {
+				out = out[:100] + "…"
+			}
+			line += fmt.Sprintf("; last exit %d", h.Log[n-1].ExitCode)
+			if out != "" {
+				line += ": " + out
+			}
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func value(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+func (d *Docker) Inspect(ctx context.Context, id string) (Details, error) {
+	var x dockerInspect
 	err := d.request(ctx, "GET", "/containers/"+url.PathEscape(id)+"/json", &x)
 	if err != nil {
 		return Details{}, err
 	}
 	info := Details{ID: id, Image: x.Config.Image, Created: x.Created, Started: x.State.StartedAt,
 		PID: x.State.Pid, Restarts: x.RestartCount, RestartPolicy: x.HostConfig.RestartPolicy.Name,
-		Command: strings.Join(append([]string{x.Path}, x.Args...), " ")}
+		Command: strings.Join(append([]string{x.Path}, x.Args...), " "),
+		Limits:  dockerLimits(x), Runtime: dockerRuntime(x)}
 	if x.State.Health != nil {
 		info.Health = x.State.Health.Status
 	}

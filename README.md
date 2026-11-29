@@ -102,7 +102,8 @@ pipes continue to work.
 | `Esc` | Clear the filter or close the popup |
 | `s`, `r` | Cycle sort field or reverse order |
 | `a` | Show running containers only |
-| `1`, `2`, `3` | Show details, logs or processes |
+| `1`, `2`, `3`, `4` | Show details, logs, processes or live stats |
+| `z` | Zoom the detail pane over the charts |
 | `e` | Open the configured shell in the selected running container |
 | `Tab`, `Page Up`, `Page Down` | Focus and scroll the detail pane |
 | `t` | Switch midnight and ember themes |
@@ -111,9 +112,23 @@ pipes continue to work.
 
 CPU use is expressed per core, so a multi-core container can exceed 100%.
 Memory graphs autoscale to observed working-set use; the caption also shows the
-reported memory limit. Network and disk charts show rates derived from raw
-counter differences. The dashboard retains up to 120 samples per visible
-container.
+reported memory limit, or the share of host memory when there is none. Network
+and disk charts show rates derived from raw counter differences. The dashboard
+retains up to 120 samples per visible container.
+
+The header shows the Docker host's name, Engine version, CPU count and memory,
+plus the combined CPU, memory and network use of all containers. Chart footers
+add the CPU user/kernel split and throttling, the anonymous and file-cache
+memory split, packet rates with error and drop counts, and IOPS where the
+runtime reports them.
+
+The Details tab lists the container's configured limits (CPU, memory, swap,
+PIDs, OOM killer) and runtime settings (user, working directory, network mode,
+log driver, privileged mode, read-only root filesystem, added capabilities,
+last exit code, OOM kills and health-check streak). The Stats tab shows every
+live counter in one place, including a per-interface network table and page
+fault counts. On cgroup v2 hosts Docker does not report swap or block I/O
+operation counts, so docktop says so instead of showing zero.
 
 ## Runtime differences
 

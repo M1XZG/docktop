@@ -26,7 +26,17 @@ func (d *Demo) Snapshot(context.Context) ([]Container, error) {
 				Memory: uint64(usage * 1024 * 1024), MemoryLimit: 1024 * 1024 * 1024, MemoryAvailable: true,
 				Rx: uint64(d.Tick*130000 + i*42000), Tx: uint64(d.Tick*74000 + i*21000),
 				Read: uint64(d.Tick * 52000), Write: uint64(d.Tick * 28000),
-				NetworkAvailable: true, DiskAvailable: true, PIDs: uint64(8 + i*3)}}
+				NetworkAvailable: true, DiskAvailable: true, PIDs: uint64(8 + i*3), PIDsLimit: 512, OnlineCPUs: 8}}
+		m := &result[i].Metrics
+		m.MemoryRaw = m.Memory + 48<<20
+		m.CPUUser, m.CPUKernel, m.CPUSplit = m.CPU*0.7, m.CPU*0.3, true
+		m.Throttled, m.ThrottledTime, m.ThrottleQuota = math.Max(0, 6*math.Sin(x/5)), uint64(d.Tick)*4e7, i == 1
+		m.Anon, m.File, m.BreakdownOK = m.Memory, 48<<20, true
+		m.PageFaults, m.MajorFaults, m.FaultsAvailable = uint64(d.Tick*900+i*5000), uint64(d.Tick*3+i), true
+		m.RxPackets, m.TxPackets = m.Rx/900, m.Tx/700
+		m.RxDropped = uint64(d.Tick / 20)
+		m.ReadOps, m.WriteOps, m.OpsAvailable = m.Read/4096, m.Write/4096, true
+		m.Interfaces = []Interface{{Name: "eth0", Rx: m.Rx, Tx: m.Tx, RxPackets: m.RxPackets, TxPackets: m.TxPackets, RxDropped: m.RxDropped}}
 	}
 	result[5].State = "exited"
 	result[5].Status = "Exited (0)"
@@ -36,7 +46,14 @@ func (d *Demo) Snapshot(context.Context) ([]Container, error) {
 func (d *Demo) Inspect(_ context.Context, id string) (Details, error) {
 	return Details{ID: id, Image: "example:latest", Health: "healthy", PID: 1248, RestartPolicy: "unless-stopped",
 		Ports: []string{"0.0.0.0:8080 -> 80/tcp"}, Networks: []string{"example-stack 172.18.0.2"},
-		Mounts: []string{"example-data -> /data (rw)"}, Command: "/app/server"}, nil
+		Mounts: []string{"example-data -> /data (rw)"}, Command: "/app/server",
+		Limits: []string{"CPU: 2.00 CPUs", "Memory: 1.0 GiB", "Swap: default (same as memory limit)", "PIDs: 512", "OOM killer: enabled"},
+		Runtime: []string{"User: app", "Working dir: /app", "Network mode: example-stack", "Log driver: json-file",
+			"Platform: linux, storage overlay2", "Privileged: no", "Read-only root filesystem: yes",
+			"Health checks: healthy, failing streak 0; last exit 0: ok"}}, nil
+}
+func (d *Demo) HostInfo(context.Context) (Host, error) {
+	return Host{Name: "demo-host", Version: "simulated", CPUs: 8, Memory: 16 << 30, Images: 12}, nil
 }
 func (d *Demo) Actions(Container) []string { return nil }
 func (d *Demo) Action(context.Context, string, string) error {
