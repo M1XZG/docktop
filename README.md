@@ -7,6 +7,8 @@ block-I/O charts. Inspect container details, logs and processes, or manage
 containers from a confirmed action menu. It runs in a terminal on Linux, macOS
 and Windows.
 
+[Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Licence](LICENSE)
+
 ![docktop demo showing container metrics and charts](docs/images/docktop-demo.png)
 
 The screenshot uses simulated data. Try the interface without Docker or runC:
@@ -36,7 +38,7 @@ On Linux or macOS, set `VERSION` to the release you want, then download,
 verify and install the archive:
 
 ```sh
-VERSION=0.4.1
+VERSION=0.4.2
 OS=linux        # use darwin on macOS
 ARCH=amd64      # or arm64
 curl -LO "https://github.com/M1XZG/docktop/releases/download/v${VERSION}/docktop_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -229,3 +231,11 @@ their version using `-ldflags "-X main.version=..."`.
 - Carefully scoped remote-runtime support.
 
 </details>
+
+## Licence
+
+docktop's own code is available under [BSD Zero Clause (0BSD)](LICENSE).
+You can use, modify and distribute it commercially or privately without an
+attribution requirement. Releases up to and including v0.4.2 were published
+under MIT. The Go runtime and bundled dependencies retain their own licences;
+see [third-party notices](third_party/).
