@@ -89,23 +89,40 @@ func TestHeaderShowsSystemAndEngineRows(t *testing.T) {
 	if len(lines) != 3 || d.headerRows != 3 {
 		t.Fatalf("want title, System and engine rows, got %d: %q", len(lines), lines)
 	}
-	for _, want := range []string{"System", "demo-host", "of 8", "MEM", "Load", "Swap 1.0G/4.0G", "Up 2d 14h", "NET ↓"} {
+	for _, want := range []string{"System", "demo-host", "of 8", "MEM", "Load", "Swap", "1.0G/4.0G", "Uptime", "2d 14h", "NET", "↓"} {
 		if !strings.Contains(lines[1], want) {
 			t.Errorf("System row missing %q: %q", want, lines[1])
 		}
 	}
-	if !strings.Contains(lines[2], "5/6 up") || !strings.Contains(lines[2], "IO r") {
+	if !strings.Contains(lines[2], "Running") || !strings.Contains(lines[2], "5/6") || !strings.Contains(lines[2], "IO") {
 		t.Errorf("engine row incomplete: %q", lines[2])
 	}
+	column := func(line, word string) int {
+		i := strings.Index(line, word)
+		if i < 0 {
+			return -1
+		}
+		return tview.TaggedStringWidth(line[:i])
+	}
 	for _, width := range []int{80, 120, 200} {
-		for _, line := range d.headerLines(width) {
+		rows := d.headerLines(width)
+		for _, line := range rows {
 			if w := tview.TaggedStringWidth(line); w > width {
 				t.Errorf("width %d: line is %d cells: %q", width, w, line)
 			}
 		}
+		for _, word := range []string{"CPU", "MEM"} {
+			if a, b := column(rows[1], word), column(rows[2], word); a < 0 || a != b {
+				t.Errorf("width %d: %s not aligned (%d vs %d)\n%s\n%s", width, word, a, b, rows[1], rows[2])
+			}
+		}
+		if !strings.Contains(rows[0]+rows[2], "5/6") {
+			t.Errorf("width %d: running count dropped:\n%s", width, strings.Join(rows, "\n"))
+		}
 	}
-	if narrow := d.headerLines(80); !strings.Contains(narrow[2], "up") {
-		t.Errorf("running count dropped at 80 columns: %q", narrow[2])
+	wide := d.headerLines(200)
+	if a, b := column(wide[1], "Uptime"), column(wide[2], "NET"); a < 150 || b < 50 {
+		t.Errorf("wide header not spread across the terminal: Uptime at %d, NET at %d", a, b)
 	}
 }
 

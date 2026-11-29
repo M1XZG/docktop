@@ -91,15 +91,37 @@ func shortBytes(v uint64) string {
 	return strings.Replace(strings.TrimSuffix(engine.Bytes(float64(v)), "iB"), " ", "", 1)
 }
 
+// cell is one slot in the status grid: a key, an optional gauge and a value.
+type cell struct {
+	key, value string
+	bar        bool
+	percent    float64
+}
+
+// Status grid columns, left to right. Both rows share them so gauges line up.
+const (
+	colLabel = iota
+	colCPU
+	colMEM
+	colNET
+	colLoad
+	colCount
+	colUptime
+	columns
+)
+
+// columnPriority decides which columns survive on narrow terminals.
+var columnPriority = []int{colLabel, colCPU, colMEM, colCount, colNET, colLoad, colUptime}
+
+const (
+	minBar, maxBar, minGap = 6, 24, 2
+)
+
 func (d *Dashboard) headerLines(width int) []string {
 	if width <= 0 {
 		width = 200
 	}
 	width--
-	barWidth, nameWidth := 10, 14
-	if width < 110 {
-		barWidth, nameWidth = 6, 10
-	}
 	running, failures := 0, 0
 	var cpu, mem, rx, tx, read, write float64
 	for _, c := range d.containers {
@@ -117,9 +139,6 @@ func (d *Dashboard) headerLines(width int) []string {
 		}
 	}
 	accent, muted := hex(d.accent), hex(d.muted)
-	label := func(kind, name string) string {
-		return fmt.Sprintf("[%s::b]%-6s[-::-] [%s]%-*s[-]", accent, kind, muted, nameWidth, tview.Escape(short(engine.Clean(name), nameWidth)))
-	}
 	key := func(k string) string { return fmt.Sprintf("[%s]%s[-]", muted, k) }
 
 	title := []string{fmt.Sprintf("[%s::b]DOCKTOP[-::-] %s", accent, safe(d.options.Version)), safe(d.backend.Name())}
@@ -135,8 +154,14 @@ func (d *Dashboard) headerLines(width int) []string {
 	if d.host.Images > 0 {
 		title = append(title, key("Images ")+fmt.Sprint(d.host.Images))
 	}
-	lines := []string{" " + fit(width, title)}
 
+	label := func(kind, name string) cell {
+		return cell{key: fmt.Sprintf("[%s::b]%s[-::-]", accent, kind), value: tview.Escape(short(engine.Clean(name), 16))}
+	}
+	share := func(percent float64, cores int) string {
+		return fmt.Sprintf("%5.1f%% %s", percent, key(fmt.Sprintf("of %d", cores)))
+	}
+	var rows [][]cell
 	cpus, memTotal := d.host.CPUs, d.host.Memory
 	if s := d.system; s.Received {
 		if cpus == 0 {
@@ -146,23 +171,21 @@ func (d *Dashboard) headerLines(width int) []string {
 			memTotal = s.MemTotal
 		}
 		used := s.MemTotal - s.MemAvailable
-		cpuText := "…"
+		row := make([]cell, columns)
+		row[colLabel] = label("System", s.Hostname)
+		row[colCPU] = cell{key: "CPU", bar: true, percent: s.CPU, value: "    …"}
 		if s.Rates {
-			cpuText = fmt.Sprintf("%.1f%%", s.CPU)
+			row[colCPU].value = share(s.CPU, s.CPUs)
+			row[colNET] = cell{key: "NET", value: fmt.Sprintf("↓%-8s ↑%s", compactRate(s.Rx), compactRate(s.Tx))}
 		}
-		row := []string{label("System", s.Hostname),
-			fmt.Sprintf("%s %s %s %s", key("CPU"), d.gauge(s.CPU, barWidth), cpuText, key(fmt.Sprintf("of %d", s.CPUs))),
-			fmt.Sprintf("%s %s %s/%s", key("MEM"), d.gauge(engine.Percent(used, s.MemTotal), barWidth), shortBytes(used), shortBytes(s.MemTotal)),
-			fmt.Sprintf("%s %.2f %.2f %.2f", key("Load"), s.Load[0], s.Load[1], s.Load[2]),
-		}
-		if s.Rates {
-			row = append(row, fmt.Sprintf("%s ↓%s ↑%s", key("NET"), compactRate(s.Rx), compactRate(s.Tx)))
-		}
+		row[colMEM] = cell{key: "MEM", bar: true, percent: engine.Percent(used, s.MemTotal),
+			value: shortBytes(used) + "/" + shortBytes(s.MemTotal)}
+		row[colLoad] = cell{key: "Load", value: fmt.Sprintf("%.2f %.2f %.2f", s.Load[0], s.Load[1], s.Load[2])}
 		if s.SwapTotal > 0 {
-			row = append(row, fmt.Sprintf("%s %s/%s", key("Swap"), shortBytes(s.SwapTotal-s.SwapFree), shortBytes(s.SwapTotal)))
+			row[colCount] = cell{key: "Swap", value: shortBytes(s.SwapTotal-s.SwapFree) + "/" + shortBytes(s.SwapTotal)}
 		}
-		row = append(row, key("Up ")+uptime(s.Uptime))
-		lines = append(lines, " "+fit(width, row))
+		row[colUptime] = cell{key: "Uptime", value: uptime(s.Uptime)}
+		rows = append(rows, row)
 	}
 
 	kind := "Engine"
@@ -173,19 +196,137 @@ func (d *Dashboard) headerLines(width int) []string {
 	if name == "" {
 		name = d.system.Hostname
 	}
-	cpuText := fmt.Sprintf("%s %.1f%%", key("CPU"), cpu)
+	row := make([]cell, columns)
+	row[colLabel] = label(kind, name)
+	row[colCPU] = cell{key: "CPU", value: fmt.Sprintf("%5.1f%%", cpu)}
 	if cpus > 0 {
-		cpuText = fmt.Sprintf("%s %s %.1f%% %s", key("CPU"), d.gauge(cpu/float64(cpus), barWidth), cpu/float64(cpus), key(fmt.Sprintf("of %d", cpus)))
+		row[colCPU] = cell{key: "CPU", bar: true, percent: cpu / float64(cpus), value: share(cpu/float64(cpus), cpus)}
 	}
-	memText := fmt.Sprintf("%s %s", key("MEM"), shortBytes(uint64(mem)))
+	row[colMEM] = cell{key: "MEM", value: shortBytes(uint64(mem))}
 	if memTotal > 0 {
-		memText = fmt.Sprintf("%s %s %s/%s", key("MEM"), d.gauge(mem/float64(memTotal)*100, barWidth), shortBytes(uint64(mem)), shortBytes(memTotal))
+		row[colMEM] = cell{key: "MEM", bar: true, percent: mem / float64(memTotal) * 100,
+			value: shortBytes(uint64(mem)) + "/" + shortBytes(memTotal)}
 	}
-	row := []string{label(kind, name), fmt.Sprintf("%d/%d %s", running, len(d.containers), key("up")), cpuText, memText,
-		fmt.Sprintf("%s ↓%s ↑%s", key("NET"), compactRate(rx), compactRate(tx)),
-		fmt.Sprintf("%s r%s w%s", key("IO"), compactRate(read), compactRate(write)),
+	row[colNET] = cell{key: "NET", value: fmt.Sprintf("↓%-8s ↑%s", compactRate(rx), compactRate(tx))}
+	row[colLoad] = cell{key: "IO", value: fmt.Sprintf("r%-8s w%s", compactRate(read), compactRate(write))}
+	row[colCount] = cell{key: "Running", value: fmt.Sprintf("%d/%d", running, len(d.containers))}
+	rows = append(rows, row)
+
+	grid, shown := d.grid(width, rows)
+	if !shown[colCount] {
+		title = append(title[:2], append([]string{fmt.Sprintf("%d/%d %s", running, len(d.containers), key("running"))}, title[2:]...)...)
 	}
-	return append(lines, " "+fit(width, row))
+	return append([]string{" " + fit(width, title)}, grid...)
+}
+
+// grid lays the rows out in shared columns. Each column is as wide as its
+// widest cell (remembered until the terminal is resized so values do not make
+// it jitter), gauges take spare width first and the rest is spread as gaps.
+func (d *Dashboard) grid(width int, rows [][]cell) ([]string, []bool) {
+	if d.gridWidth != width || len(d.colKey) != columns {
+		d.gridWidth = width
+		d.colKey, d.colValue = make([]int, columns), make([]int, columns)
+	}
+	bars := make([]bool, columns)
+	for _, row := range rows {
+		for c, cl := range row {
+			if w := tview.TaggedStringWidth(cl.key); w > d.colKey[c] {
+				d.colKey[c] = w
+			}
+			if w := tview.TaggedStringWidth(cl.value); w > d.colValue[c] {
+				d.colValue[c] = w
+			}
+			bars[c] = bars[c] || cl.bar
+		}
+	}
+	fixed := func(c int) int {
+		w := d.colKey[c] + d.colValue[c]
+		if d.colKey[c] > 0 && d.colValue[c] > 0 {
+			w++
+		}
+		if bars[c] {
+			w++
+		}
+		return w
+	}
+	// Admit columns by priority while they fit at the narrowest gauge size.
+	include := make([]bool, columns)
+	used, count, gauges := 0, 0, 0
+	for _, c := range columnPriority {
+		if fixed(c) == 0 {
+			continue
+		}
+		extra, g := fixed(c), 0
+		if bars[c] {
+			g = 1
+			extra += minBar
+		}
+		gap := 0
+		if count > 0 {
+			gap = minGap
+		}
+		if used+extra+gap > width {
+			continue
+		}
+		include[c] = true
+		used, count, gauges = used+extra+gap, count+1, gauges+g
+	}
+	barWidth := minBar
+	spare := width - used
+	if gauges > 0 {
+		barWidth += spare / gauges
+		if barWidth > maxBar {
+			barWidth = maxBar
+		}
+		spare -= (barWidth - minBar) * gauges
+	}
+	gaps := make([]int, columns)
+	if count > 1 {
+		for i, left := 0, spare; i < count-1; i++ {
+			share := left / (count - 1 - i)
+			gaps[i], left = minGap+share, left-share
+		}
+	}
+
+	var lines []string
+	for _, row := range rows {
+		var b strings.Builder
+		b.WriteString(" ")
+		n := 0
+		for c := 0; c < columns; c++ {
+			if !include[c] {
+				continue
+			}
+			cl := row[c]
+			k := cl.key
+			if c != colLabel && cl.key != "" {
+				k = fmt.Sprintf("[%s]%s[-]", hex(d.muted), cl.key)
+			}
+			b.WriteString(k + strings.Repeat(" ", d.colKey[c]-tview.TaggedStringWidth(cl.key)))
+			if d.colKey[c] > 0 && d.colValue[c] > 0 {
+				b.WriteString(" ")
+			}
+			if bars[c] {
+				if cl.bar {
+					b.WriteString(d.gauge(cl.percent, barWidth))
+				} else {
+					b.WriteString(strings.Repeat(" ", barWidth))
+				}
+				b.WriteString(" ")
+			}
+			value := cl.value
+			if c == colLabel {
+				value = fmt.Sprintf("[%s]%s[-]", hex(d.muted), cl.value)
+			}
+			b.WriteString(value)
+			if n < count-1 {
+				b.WriteString(strings.Repeat(" ", d.colValue[c]-tview.TaggedStringWidth(cl.value)+gaps[n]))
+			}
+			n++
+		}
+		lines = append(lines, strings.TrimRight(b.String(), " "))
+	}
+	return lines, include
 }
 
 func (d *Dashboard) renderHeader() {
