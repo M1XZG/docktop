@@ -1,2 +1,115 @@
 # docktop
-A live container dashboard with detailed charts, logs and controls for Docker and runC.
+
+**A live container dashboard for Docker and runC.**
+
+docktop puts an arrow-key container list next to live CPU, working-set memory,
+network and block-I/O charts. Inspect image, status, health, ports, networks,
+mounts, process count and restart count without changing screens. Open logs and
+processes from the same view. Start, stop, pause, restart or remove containers
+from a confirmed action menu, or open a shell in a running container.
+
+The interface takes cues from btop and gputaskman. Their names and projects are
+references only; docktop is a separate implementation and uses no copied code
+or artwork.
+
+> Early development. Docker support is being exercised against a real Engine.
+> runC is Linux-only and uses its native CLI. Some fields are unavailable when
+> a runtime does not expose them; docktop reports that rather than drawing a
+> misleading zero. Review commands and permissions before using lifecycle
+> actions.
+
+## Run from source
+
+Requires Go 1.18 or newer, a Docker CLI and a reachable Docker Engine:
+
+```sh
+go run ./cmd/docktop
+```
+
+Use the Docker CLI's active context, or select a specific context:
+
+```sh
+go run ./cmd/docktop --context my-context
+```
+
+For runC, build and run on Linux, with permission to read the selected runtime
+root:
+
+```sh
+go run ./cmd/docktop --backend runc
+go run ./cmd/docktop --backend runc --runc-root /run/runc
+```
+
+Try the interface without Docker or runC:
+
+```sh
+go run ./cmd/docktop --demo
+```
+
+Inspect one JSON snapshot:
+
+```sh
+go run ./cmd/docktop --once
+```
+
+`--read-only` hides shell and lifecycle actions. `--shell` selects the
+executable used by the shell action. Docker contexts are passed to Docker's own
+CLI transport, so the active context, SSH transport, TLS and Windows named
+pipes continue to work.
+
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| Up / Down, `j` / `k` | Select a container |
+| Enter | Open actions, logs and process list |
+| `/` or `f` | Filter by name, ID, image or Compose project |
+| `Esc` | Clear the filter or close the popup |
+| `s`, `r` | Cycle sort field or reverse order |
+| `a` | Show running containers only |
+| `1`, `2`, `3` | Show details, logs or processes |
+| `e` | Open the configured shell in the selected running container |
+| `Tab`, `Page Up`, `Page Down` | Focus and scroll the detail pane |
+| `t` | Switch midnight and ember themes |
+| `S` | Save filter, sorting and theme |
+| `?`, `q` | Help or quit |
+
+CPU use is expressed per core, so a multi-core container can exceed 100%.
+Memory graphs autoscale to observed working-set use; the caption also shows the
+reported memory limit. Network and disk charts show rates derived from raw
+counter differences. The dashboard retains up to 120 samples per visible
+container.
+
+## Runtime differences
+
+Docker metrics come from the Engine API through `docker system dial-stdio`.
+That connection follows the selected Docker CLI context, including its
+transport. Start and stop go through the Engine API; logs, process lists and
+interactive shells use the Docker CLI. Remove asks for confirmation, refuses
+to force-remove a running container and leaves attached volumes intact.
+
+runC metrics come from `runc events --stats`. runC has no general log store, so
+docktop does not pretend that logs are available. Its stop action sends TERM;
+the workload's OCI configuration and external logging setup remain the
+operator's responsibility. runC support requires Linux and access to the runC
+state root.
+
+`go run ./cmd/docktop --once` prints a machine-readable snapshot. Builds embed
+their version using `-ldflags "-X main.version=..."`.
+
+## Development
+
+```sh
+gofmt -w cmd internal
+go test ./...
+go vet ./...
+```
+
+The tests cover raw-counter metric calculations, counter resets, ID validation,
+config persistence and the rendered terminal layout.
+
+## Roadmap
+
+- Prebuilt, checksummed releases for Linux, macOS and Windows.
+- More runtime integration tests on real Linux runC deployments.
+- Additional themes and carefully scoped remote-runtime support.
