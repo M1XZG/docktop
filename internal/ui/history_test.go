@@ -124,6 +124,10 @@ func TestHeaderShowsSystemAndEngineRows(t *testing.T) {
 	if a, b := column(wide[1], "Uptime"), column(wide[2], "NET"); a < 150 || b < 50 {
 		t.Errorf("wide header not spread across the terminal: Uptime at %d, NET at %d", a, b)
 	}
+	if !strings.Contains(wide[2], "Running") || tview.TaggedStringWidth(wide[1]) != tview.TaggedStringWidth(wide[2]) ||
+		tview.TaggedStringWidth(wide[2]) != 200 {
+		t.Errorf("Running should sit under Uptime at the right edge:\n%s\n%s", wide[1], wide[2])
+	}
 }
 
 func TestDeriveSystemComputesUsageAndRates(t *testing.T) {
@@ -190,4 +194,71 @@ func mustDemoSnapshot(t *testing.T, demo *engine.Demo) []engine.Container {
 		t.Fatal(err)
 	}
 	return items
+}
+
+func TestSettingsFormSavesAndAppliesLive(t *testing.T) {
+	setConfigHome(t)
+	d := New(&engine.Demo{}, Options{Config: DefaultConfig(), Version: "test"})
+	d.settings()
+	if !d.overlay {
+		t.Fatal("settings did not open")
+	}
+	_, page := d.pages.GetFrontPage()
+	var form *tview.Form
+	var find func(p tview.Primitive)
+	find = func(p tview.Primitive) {
+		switch v := p.(type) {
+		case *tview.Form:
+			form = v
+		case *tview.Flex:
+			for i := 0; i < v.GetItemCount(); i++ {
+				find(v.GetItem(i))
+			}
+		}
+	}
+	find(page)
+	if form == nil {
+		t.Fatal("no form in settings overlay")
+	}
+	form.GetFormItemByLabel("Refresh (seconds)").(*tview.InputField).SetText("5")
+	form.GetFormItemByLabel("Show System row").(*tview.Checkbox).SetChecked(false)
+	for i := 0; i < form.GetFormItemCount(); i++ {
+		if item := form.GetFormItem(i); strings.HasSuffix(item.GetLabel(), " Accent") {
+			item.(*tview.InputField).SetText("#ff8800")
+			if !strings.Contains(item.GetLabel(), "#ff8800") {
+				t.Errorf("swatch did not follow the new colour: %q", item.GetLabel())
+			}
+		}
+	}
+	if _, theme := form.GetFormItemByLabel("Theme").(*tview.DropDown).GetCurrentOption(); theme != Custom {
+		t.Fatalf("editing a colour should switch to custom, got %q", theme)
+	}
+	form.GetButton(form.GetButtonIndex("Save")).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
+	if d.overlay {
+		t.Fatal("settings stayed open after Save")
+	}
+	saved, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.RefreshSeconds != 5 || !saved.HideSystemRow || saved.Theme != Custom || saved.Colors.Accent != "#ff8800" {
+		t.Fatalf("saved config wrong: %+v", saved)
+	}
+	if d.accent.Hex() != 0xff8800 || d.refresh != int64(5*time.Second) {
+		t.Fatalf("settings not applied live: accent %06x refresh %v", d.accent.Hex(), time.Duration(d.refresh))
+	}
+}
+
+func TestSettingsRejectsBadInput(t *testing.T) {
+	setConfigHome(t)
+	d := New(&engine.Demo{}, Options{Config: DefaultConfig(), Version: "test"})
+	d.settings()
+	_, page := d.pages.GetFrontPage()
+	flex := page.(*tview.Flex).GetItem(1).(*tview.Flex).GetItem(1).(*tview.Flex)
+	form, status := flex.GetItem(0).(*tview.Form), flex.GetItem(1).(*tview.TextView)
+	form.GetFormItemByLabel("Gauge warning at %").(*tview.InputField).SetText("95")
+	form.GetButton(form.GetButtonIndex("Apply")).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
+	if !d.overlay || !strings.Contains(status.GetText(true), "thresholds") {
+		t.Fatalf("bad thresholds should keep the form open with an error: %q", status.GetText(true))
+	}
 }

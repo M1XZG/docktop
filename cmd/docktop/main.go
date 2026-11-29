@@ -28,9 +28,13 @@ func run() error {
 	backendName := flag.String("backend", "docker", "docker or runc")
 	dockerContext := flag.String("context", "", "Docker context (default: the CLI's active context)")
 	runcRoot := flag.String("runc-root", os.Getenv("RUNC_ROOT"), "runC state root")
-	refresh := flag.Duration("refresh", 2*time.Second, "refresh interval (minimum 500ms)")
-	readOnly := flag.Bool("read-only", false, "disable lifecycle actions and shells")
-	shell := flag.String("shell", "/bin/sh", "executable to launch inside the container")
+	defaultShell := config.Shell
+	if defaultShell == "" {
+		defaultShell = "/bin/sh"
+	}
+	refresh := flag.Duration("refresh", time.Duration(config.RefreshSeconds*float64(time.Second)), "refresh interval, 500ms to 60s (saved setting is the default)")
+	readOnly := flag.Bool("read-only", config.ReadOnly, "disable lifecycle actions and shells")
+	shell := flag.String("shell", defaultShell, "executable to launch inside the container")
 	demo := flag.Bool("demo", false, "show a simulated dashboard without a container runtime")
 	once := flag.Bool("once", false, "print a JSON snapshot and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -39,17 +43,17 @@ func run() error {
 	flag.StringVar(&config.Sort, "s", config.Sort, "sort: name, cpu, memory, network, state")
 	flag.BoolVar(&config.RunningOnly, "a", config.RunningOnly, "show running containers only")
 	flag.BoolVar(&config.Reverse, "r", config.Reverse, "reverse sort order")
-	flag.StringVar(&config.Theme, "theme", config.Theme, "midnight or ember")
+	flag.StringVar(&config.Theme, "theme", config.Theme, "midnight, ember, nord, dracula, gruvbox, solarized, mono or custom")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("docktop", version)
 		return nil
 	}
-	if *refresh < 500*time.Millisecond {
-		return fmt.Errorf("refresh interval must be at least 500ms")
+	if *refresh < 500*time.Millisecond || *refresh > time.Minute {
+		return fmt.Errorf("refresh interval must be between 500ms and 60s")
 	}
-	if config.Theme != "midnight" && config.Theme != "ember" {
-		return fmt.Errorf("theme must be midnight or ember")
+	if !ui.ValidTheme(config.Theme) {
+		return fmt.Errorf("unknown theme %q", config.Theme)
 	}
 	found := false
 	for _, s := range []string{"name", "cpu", "memory", "network", "state"} {

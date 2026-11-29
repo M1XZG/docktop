@@ -50,10 +50,10 @@ func (d *Dashboard) gauge(percent float64, width int) string {
 	}
 	colour := d.accent
 	switch {
-	case percent >= 85:
-		colour = tcell.NewHexColor(0xef6b73)
-	case percent >= 60:
-		colour = tcell.NewHexColor(0xe5c07b)
+	case percent >= d.options.Config.CriticalPercent:
+		colour = d.critical
+	case percent >= d.options.Config.WarnPercent:
+		colour = d.warn
 	}
 	return fmt.Sprintf("[%s]%s[%s]%s[-]", hex(colour), strings.Repeat("█", filled), hex(d.border), strings.Repeat("█", width-filled))
 }
@@ -111,7 +111,7 @@ const (
 )
 
 // columnPriority decides which columns survive on narrow terminals.
-var columnPriority = []int{colLabel, colCPU, colMEM, colCount, colNET, colLoad, colUptime}
+var columnPriority = []int{colLabel, colCPU, colMEM, colUptime, colNET, colLoad, colCount}
 
 const (
 	minBar, maxBar, minGap = 6, 24, 2
@@ -146,10 +146,10 @@ func (d *Dashboard) headerLines(width int) []string {
 		title = append(title, key("Engine ")+safe(d.host.Version))
 	}
 	if d.options.ReadOnly {
-		title = append(title, "[#e5c07b]READ ONLY[-]")
+		title = append(title, fmt.Sprintf("[%s]READ ONLY[-]", hex(d.warn)))
 	}
 	if failures > 0 {
-		title = append(title, fmt.Sprintf("[#ef6b73]%d metric errors[-]", failures))
+		title = append(title, fmt.Sprintf("[%s]%d metric errors[-]", hex(d.critical), failures))
 	}
 	if d.host.Images > 0 {
 		title = append(title, key("Images ")+fmt.Sprint(d.host.Images))
@@ -163,13 +163,13 @@ func (d *Dashboard) headerLines(width int) []string {
 	}
 	var rows [][]cell
 	cpus, memTotal := d.host.CPUs, d.host.Memory
-	if s := d.system; s.Received {
-		if cpus == 0 {
-			cpus = s.CPUs
-		}
-		if memTotal == 0 {
-			memTotal = s.MemTotal
-		}
+	if s := d.system; s.Received && cpus == 0 {
+		cpus = s.CPUs
+	}
+	if s := d.system; s.Received && memTotal == 0 {
+		memTotal = s.MemTotal
+	}
+	if s := d.system; s.Received && !d.options.Config.HideSystemRow {
 		used := s.MemTotal - s.MemAvailable
 		row := make([]cell, columns)
 		row[colLabel] = label("System", s.Hostname)
@@ -209,11 +209,11 @@ func (d *Dashboard) headerLines(width int) []string {
 	}
 	row[colNET] = cell{key: "NET", value: fmt.Sprintf("↓%-8s ↑%s", compactRate(rx), compactRate(tx))}
 	row[colLoad] = cell{key: "IO", value: fmt.Sprintf("r%-8s w%s", compactRate(read), compactRate(write))}
-	row[colCount] = cell{key: "Running", value: fmt.Sprintf("%d/%d", running, len(d.containers))}
+	row[colUptime] = cell{key: "Running", value: fmt.Sprintf("%d/%d", running, len(d.containers))}
 	rows = append(rows, row)
 
 	grid, shown := d.grid(width, rows)
-	if !shown[colCount] {
+	if !shown[colUptime] {
 		title = append(title[:2], append([]string{fmt.Sprintf("%d/%d %s", running, len(d.containers), key("running"))}, title[2:]...)...)
 	}
 	return append([]string{" " + fit(width, title)}, grid...)
@@ -302,6 +302,21 @@ func (d *Dashboard) grid(width int, rows [][]cell) ([]string, []bool) {
 			if c != colLabel && cl.key != "" {
 				k = fmt.Sprintf("[%s]%s[-]", hex(d.muted), cl.key)
 			}
+			value := cl.value
+			if c == colLabel {
+				value = fmt.Sprintf("[%s]%s[-]", hex(d.muted), cl.value)
+			}
+			if n == count-1 && n > 0 && !bars[c] {
+				// The last column hugs the right edge.
+				text := k
+				if cl.key != "" && cl.value != "" {
+					text += " "
+				}
+				text += value
+				b.WriteString(strings.Repeat(" ", fixed(c)-tview.TaggedStringWidth(text)) + text)
+				n++
+				continue
+			}
 			b.WriteString(k + strings.Repeat(" ", d.colKey[c]-tview.TaggedStringWidth(cl.key)))
 			if d.colKey[c] > 0 && d.colValue[c] > 0 {
 				b.WriteString(" ")
@@ -313,10 +328,6 @@ func (d *Dashboard) grid(width int, rows [][]cell) ([]string, []bool) {
 					b.WriteString(strings.Repeat(" ", barWidth))
 				}
 				b.WriteString(" ")
-			}
-			value := cl.value
-			if c == colLabel {
-				value = fmt.Sprintf("[%s]%s[-]", hex(d.muted), cl.value)
 			}
 			b.WriteString(value)
 			if n < count-1 {
