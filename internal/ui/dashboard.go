@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/M1XZG/docktop/internal/engine"
@@ -22,30 +23,33 @@ type Options struct {
 }
 
 type Dashboard struct {
-	app                                 *tview.Application
-	backend                             engine.Backend
-	options                             Options
-	ctx                                 context.Context
-	pages                               *tview.Pages
-	header, footer, info, content       *tview.TextView
-	table                               *tview.Table
-	body, chartRows, right, root        *tview.Flex
-	cpu, memory, network, disk          *chart
-	containers, visible                 []engine.Container
-	histories                           map[string]*history
-	selectedID, tab, message            string
-	details                             engine.Details
-	host                                engine.Host
-	system                              systemView
-	rawSystem                           engine.System
-	headerRows, gridWidth               int
-	colKey, colValue                    []int
-	detailErr                           string
-	detailAt                            time.Time
-	detailGeneration, contentGeneration int
-	lastWidth                           int
-	overlay, zoom                       bool
-	accent, text, muted, bg, border     tcell.Color
+	app                                  *tview.Application
+	backend                              engine.Backend
+	options                              Options
+	ctx                                  context.Context
+	pages                                *tview.Pages
+	header, footer, info, content        *tview.TextView
+	table                                *tview.Table
+	body, chartRows, right, root         *tview.Flex
+	cpu, memory, network, disk           *chart
+	containers, visible                  []engine.Container
+	histories                            map[string]*history
+	selectedID, tab, message             string
+	details                              engine.Details
+	host                                 engine.Host
+	system                               systemView
+	rawSystem                            engine.System
+	headerRows, gridWidth                int
+	colKey, colValue                     []int
+	detailErr                            string
+	detailAt                             time.Time
+	detailGeneration, contentGeneration  int
+	lastWidth                            int
+	overlay, zoom                        bool
+	accent, text, muted, bg, border      tcell.Color
+	secondary, memColour, warn, critical tcell.Color
+	refresh                              int64
+	lockedReadOnly                       bool
 }
 
 func New(backend engine.Backend, options Options) *Dashboard {
@@ -60,7 +64,8 @@ func New(backend engine.Backend, options Options) *Dashboard {
 		}
 	}
 	d := &Dashboard{app: tview.NewApplication(), backend: backend, options: options,
-		histories: map[string]*history{}, tab: "details"}
+		histories: map[string]*history{}, tab: "details", refresh: int64(options.Refresh),
+		lockedReadOnly: options.ReadOnly && !options.Config.ReadOnly}
 	d.header = tview.NewTextView().SetDynamicColors(true)
 	d.footer = tview.NewTextView().SetDynamicColors(true)
 	d.info = tview.NewTextView().SetDynamicColors(true)
@@ -93,7 +98,7 @@ func New(backend engine.Backend, options Options) *Dashboard {
 		w, h := screen.Size()
 		if w != d.lastWidth {
 			d.lastWidth = w
-			d.renderHeader()
+			d.render()
 			if w < 95 {
 				d.body.SetDirection(tview.FlexRow)
 				d.body.ResizeItem(d.table, 8, 0)
@@ -159,7 +164,7 @@ func (d *Dashboard) poll(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(d.options.Refresh):
+		case <-time.After(time.Duration(atomic.LoadInt64(&d.refresh))):
 		}
 	}
 }
@@ -389,7 +394,11 @@ func (d *Dashboard) applySystem(s engine.System) {
 
 func (d *Dashboard) render() {
 	d.renderHeader()
-	d.footer.SetText(" ↑↓ select  Enter actions  1-4 tabs  z zoom  / filter  s sort  a active  t theme  ? help  q quit\n " + safe(d.message))
+	keys := " ↑↓ select  Enter actions  1-4 tabs  z zoom  / filter  s sort  a active  t theme  o settings  ? help  q quit"
+	if d.lastWidth > 0 && d.lastWidth < len([]rune(keys))+1 {
+		keys = " ↑↓ move  Enter menu  1-4 tabs  / filter  s sort  o settings  ? help  q quit"
+	}
+	d.footer.SetText(keys + "\n " + safe(d.message))
 	d.renderSelected()
 }
 
@@ -701,18 +710,24 @@ func (d *Dashboard) input(event *tcell.EventKey) *tcell.EventKey {
 		d.rebuildList()
 		d.render()
 	case 't':
-		if d.options.Config.Theme == "ember" {
-			d.options.Config.Theme = "midnight"
-		} else {
-			d.options.Config.Theme = "ember"
+		names := append(append([]string{}, themeNames...), Custom)
+		next := names[0]
+		for i, name := range names {
+			if name == d.options.Config.Theme {
+				next = names[(i+1)%len(names)]
+			}
 		}
+		d.options.Config.Theme = next
 		d.applyTheme()
+		d.message = "Theme: " + next
 		d.render()
+	case 'o':
+		d.settings()
 	case 'S':
 		if err := SaveConfig(d.options.Config); err != nil {
 			d.message = err.Error()
 		} else {
-			d.message = "Saved theme, filter and sorting preferences"
+			d.message = "Saved preferences"
 		}
 		d.render()
 	case '1', '2', '3', '4', 'l', 'p':
@@ -762,7 +777,7 @@ func (d *Dashboard) showOverlay(p tview.Primitive, width, height int) {
 	d.app.SetFocus(p)
 }
 func (d *Dashboard) help() {
-	text := "Arrow keys / j,k   Select container\nEnter              Container actions\n/ or f             Filter name, image, ID, Compose project\nEsc                Clear filter / close popup\ns / r              Cycle sort / reverse sort\n a                  Running-only toggle\n1 / 2 / 3 / 4      Details / logs / processes / stats\n z                  Zoom detail pane over the charts\n e                  Interactive shell (default /bin/sh)\nTab                Focus detail pane for scrolling\nPgUp / PgDn        Scroll focused pane\n t                  Switch midnight / ember theme\n S                  Save preferences\n q / Ctrl+C         Quit\n\nCPU 100% means one core; multicore use can exceed 100%.\nRX/TX and disk rates use unrounded counter deltas.\nHistory stays with each container when selection changes.\nDeletion never forces removal or deletes attached volumes."
+	text := "Arrow keys / j,k   Select container\nEnter              Container actions\n/ or f             Filter name, image, ID, Compose project\nEsc                Clear filter / close popup\ns / r              Cycle sort / reverse sort\n a                  Running-only toggle\n1 / 2 / 3 / 4      Details / logs / processes / stats\n z                  Zoom detail pane over the charts\n e                  Interactive shell (default /bin/sh)\nTab                Focus detail pane for scrolling\nPgUp / PgDn        Scroll focused pane\n t                  Cycle colour themes        \n o                  Settings (themes, colours, refresh…)\n S                  Save current preferences\n q / Ctrl+C         Quit\n\nCPU 100% means one core; multicore use can exceed 100%.\nRX/TX and disk rates use unrounded counter deltas.\nHistory stays with each container when selection changes.\nDeletion never forces removal or deletes attached volumes."
 	view := tview.NewTextView().SetText(text).SetTextColor(d.text).SetBackgroundColor(d.bg)
 	view.SetBorder(true).SetBorderColor(d.border).SetTitle(" Help · Esc to close ")
 	d.showOverlay(view, 64, 24)
@@ -880,20 +895,17 @@ func (d *Dashboard) shell() {
 	d.render()
 }
 func (d *Dashboard) applyTheme() {
-	d.bg = tcell.NewHexColor(0x10141f)
-	d.text = tcell.NewHexColor(0xdce3ef)
-	d.muted = tcell.NewHexColor(0x65728c)
-	d.accent = tcell.NewHexColor(0x61d6b4)
-	d.border = tcell.NewHexColor(0x34445e)
-	if d.options.Config.Theme == "ember" {
-		d.bg = tcell.NewHexColor(0x19131b)
-		d.accent = tcell.NewHexColor(0xf6ae6e)
-		d.border = tcell.NewHexColor(0x62405d)
+	p := paletteFor(d.options.Config)
+	d.bg, d.text, d.muted = mustHex(p.Background), mustHex(p.Text), mustHex(p.Muted)
+	d.accent, d.border, d.secondary = mustHex(p.Accent), mustHex(p.Border), mustHex(p.Secondary)
+	d.memColour, d.warn, d.critical = mustHex(p.Memory), mustHex(p.Warning), mustHex(p.Critical)
+	if d.options.Config.SquareBorders {
+		tview.Borders.TopLeft, tview.Borders.TopRight = '┌', '┐'
+		tview.Borders.BottomLeft, tview.Borders.BottomRight = '└', '┘'
+	} else {
+		tview.Borders.TopLeft, tview.Borders.TopRight = '╭', '╮'
+		tview.Borders.BottomLeft, tview.Borders.BottomRight = '╰', '╯'
 	}
-	tview.Borders.TopLeft = '╭'
-	tview.Borders.TopRight = '╮'
-	tview.Borders.BottomLeft = '╰'
-	tview.Borders.BottomRight = '╯'
 	for _, box := range []*tview.Box{d.header.Box, d.footer.Box, d.info.Box, d.content.Box, d.table.Box, d.cpu.Box, d.memory.Box, d.network.Box, d.disk.Box} {
 		box.SetBackgroundColor(d.bg).SetBorderColor(d.border).SetTitleColor(d.accent)
 	}
@@ -903,10 +915,10 @@ func (d *Dashboard) applyTheme() {
 	d.table.SetSelectedStyle(tcell.StyleDefault.Foreground(d.bg).Background(d.accent))
 	for _, g := range []*chart{d.cpu, d.memory, d.network, d.disk} {
 		g.a = d.accent
-		g.b = tcell.NewHexColor(0xae8fe8)
+		g.b = d.secondary
 		g.grid = d.muted
 	}
-	d.memory.a = tcell.NewHexColor(0x71b8ee)
+	d.memory.a = d.memColour
 	d.root.SetBackgroundColor(d.bg)
 	d.body.SetBackgroundColor(d.bg)
 	d.chartRows.SetBackgroundColor(d.bg)
