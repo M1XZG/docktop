@@ -1,0 +1,53 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os/exec"
+	"time"
+)
+
+type Demo struct{ Tick int }
+
+func (d *Demo) Name() string { return "DEMO / simulated metrics" }
+func (d *Demo) Close()       {}
+func (d *Demo) Snapshot(context.Context) ([]Container, error) {
+	d.Tick++
+	names := []string{"gateway", "api", "postgres", "redis", "worker", "backup"}
+	images := []string{"nginx:alpine", "app:latest", "postgres:17", "redis:7", "worker:latest", "restic:latest"}
+	result := make([]Container, len(names))
+	for i, name := range names {
+		x := float64(d.Tick + i*9)
+		usage := float64(120+i*45) + 40*math.Sin(x/8)
+		result[i] = Container{ID: fmt.Sprintf("demo-%d", i), Name: name, Image: images[i], Group: "example-stack",
+			State: "running", Status: "Up 3 hours (healthy)", Created: time.Now().Add(-3 * time.Hour),
+			Metrics: Metrics{At: time.Unix(int64(d.Tick), 0), CPU: 20 + 18*math.Sin(x/4), CPUAvailable: true,
+				Memory: uint64(usage * 1024 * 1024), MemoryLimit: 1024 * 1024 * 1024, MemoryAvailable: true,
+				Rx: uint64(d.Tick*130000 + i*42000), Tx: uint64(d.Tick*74000 + i*21000),
+				Read: uint64(d.Tick * 52000), Write: uint64(d.Tick * 28000),
+				NetworkAvailable: true, DiskAvailable: true, PIDs: uint64(8 + i*3)}}
+	}
+	result[5].State = "exited"
+	result[5].Status = "Exited (0)"
+	result[5].Metrics = Metrics{}
+	return result, nil
+}
+func (d *Demo) Inspect(_ context.Context, id string) (Details, error) {
+	return Details{ID: id, Image: "example:latest", Health: "healthy", PID: 1248, RestartPolicy: "unless-stopped",
+		Ports: []string{"0.0.0.0:8080 -> 80/tcp"}, Networks: []string{"example-stack 172.18.0.2"},
+		Mounts: []string{"example-data -> /data (rw)"}, Command: "/app/server"}, nil
+}
+func (d *Demo) Actions(Container) []string { return nil }
+func (d *Demo) Action(context.Context, string, string) error {
+	return fmt.Errorf("demo mode cannot change containers")
+}
+func (d *Demo) Logs(context.Context, string) (string, error) {
+	return "DEMO LOGS\n2026-11-29T14:00:01Z server listening on :8080\n2026-11-29T14:00:02Z GET /health 200 1ms\n2026-11-29T14:00:03Z worker completed job 42\n", nil
+}
+func (d *Demo) Processes(context.Context, string) (string, error) {
+	return "DEMO PROCESSES\nPID     USER    COMMAND\n1248    app     /app/server\n1254    app     worker --queue default\n", nil
+}
+func (d *Demo) Shell(context.Context, string, string) (*exec.Cmd, error) {
+	return nil, fmt.Errorf("no shell in demo mode")
+}
