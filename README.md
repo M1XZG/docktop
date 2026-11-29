@@ -2,6 +2,10 @@
 
 **A live container dashboard for Docker and runC.**
 
+<p align="center">
+  <img src="docs/images/docktop-logo.png" alt="docktop logo: a blue whale carrying container cubes with a pulse line" width="220">
+</p>
+
 docktop puts an arrow-key container list beside live CPU, memory, network and
 block-I/O charts. Inspect container details, logs and processes, or manage
 containers from a confirmed action menu. It runs in a terminal on Linux, macOS
@@ -27,9 +31,34 @@ In Windows PowerShell:
 .\docktop.exe --demo
 ```
 
-The dashboard needs a terminal at least **80 columns by 34 rows**. To connect
-to Docker, install its CLI and use an Engine supporting API 1.41 or newer.
-For source builds, expand **Run from source** below.
+To monitor live containers, install the Docker CLI and make sure it can reach a
+running Docker Engine. docktop uses the CLI's active context:
+
+```sh
+docktop
+```
+
+To select a different Docker context:
+
+```sh
+docktop --context my-context
+```
+
+In Windows PowerShell, start the executable from its extracted folder:
+
+```powershell
+.\docktop.exe
+```
+
+On Linux, runC is also supported:
+
+```sh
+docktop --backend runc
+```
+
+The dashboard needs a terminal at least **80 columns by 34 rows**. The Docker
+Engine must support API 1.41 or newer. For source builds, expand **Run from
+source** below.
 
 The visual style takes cues from btop and gputaskman. docktop is a separate
 implementation and uses no copied code or artwork.
