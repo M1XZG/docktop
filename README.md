@@ -149,12 +149,14 @@ operation counts, so docktop says so instead of showing zero.
 
 ## Settings
 
-Press `o` to open the settings menu. It covers the refresh interval (any
-number of seconds from 0.5 to 60), default sort and order, running-only view,
-read-only mode, the shell command, whether to show the System row, the gauge
-warning and critical thresholds, square or rounded borders, and the colour
-theme. Save writes the file and applies everything straight away; Apply tries
-the changes for this session only; Defaults restores the factory values.
+Press `o` to open the settings menu. Move through it with Tab or the arrow
+keys, and use Enter or Space to toggle a box or open a list. It covers the
+refresh interval (any number of seconds from 0.5 to 60), default sort and
+order, running-only view, read-only mode, the shell command, whether to show
+the System row, the gauge warning and critical thresholds, square or rounded
+borders, and the colour theme. Save writes the file and applies everything
+straight away; Apply tries the changes for this session only; Defaults
+restores the factory values.
 
 The built-in themes are midnight, ember, nord, dracula, gruvbox, solarized and
 mono. Picking one fills in its nine colours. Edit any of them with a hex code

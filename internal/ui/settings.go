@@ -27,9 +27,10 @@ func (d *Dashboard) settings() {
 	}
 
 	form := tview.NewForm().SetItemPadding(0)
+	form.SetBorderPadding(1, 1, 2, 2)
 	status := tview.NewTextView().SetDynamicColors(true)
 	path, _ := ConfigPath()
-	hint := fmt.Sprintf("[%s]Saved to %s · Esc closes · flags override for one run[-]", hex(d.muted), tview.Escape(path))
+	hint := fmt.Sprintf("[%s]Tab or ↑↓ move · Enter or Space selects · Esc closes\nSaved to %s · flags override for one run[-]", hex(d.muted), tview.Escape(path))
 	status.SetText(hint)
 
 	number := func(text string, _ rune) bool {
@@ -185,16 +186,49 @@ func (d *Dashboard) settings() {
 	})
 	form.AddButton("Cancel", d.closeOverlay)
 
+	form.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		item, button := form.GetFocusedItemIndex()
+		if item >= 0 {
+			if dd, ok := form.GetFormItem(item).(*tview.DropDown); ok && dd.IsOpen() {
+				return event
+			}
+		}
+		switch event.Key() {
+		case tcell.KeyDown:
+			return tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone)
+		case tcell.KeyUp:
+			return tcell.NewEventKey(tcell.KeyBacktab, 0, tcell.ModNone)
+		case tcell.KeyRight:
+			if button >= 0 {
+				return tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone)
+			}
+		case tcell.KeyLeft:
+			if button >= 0 {
+				return tcell.NewEventKey(tcell.KeyBacktab, 0, tcell.ModNone)
+			}
+		}
+		return event
+	})
+
 	field := tcell.StyleDefault.Background(d.border).Foreground(d.text)
 	form.SetBackgroundColor(d.bg)
+	// Input fields only pass the background to their inner text area, so
+	// their outer box would otherwise clear to the terminal's black.
+	for i := 0; i < form.GetFormItemCount(); i++ {
+		if input, ok := form.GetFormItem(i).(*tview.InputField); ok {
+			input.SetBackgroundColor(d.bg)
+		}
+	}
 	form.SetLabelColor(d.text).SetFieldStyle(field).SetButtonStyle(field).
 		SetButtonActivatedStyle(tcell.StyleDefault.Background(d.accent).Foreground(d.bg))
 	theme.SetListStyles(field, tcell.StyleDefault.Background(d.accent).Foreground(d.bg))
 	status.SetBackgroundColor(d.bg)
-	box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(form, 0, 1, true).AddItem(status, 2, 0, false)
+	status.SetBorderPadding(0, 0, 2, 2)
+	// tview's Flex never clears its own area, so it gets no padding; the form
+	// and status line paint every cell inside the border.
+	box := tview.NewFlex().SetDirection(tview.FlexRow).AddItem(form, 0, 1, true).AddItem(status, 3, 0, false)
 	box.SetBorder(true).SetBorderColor(d.border).SetTitle(" Settings ").SetTitleColor(d.accent).SetBackgroundColor(d.bg)
-	box.SetBorderPadding(0, 0, 1, 1)
-	d.showOverlay(box, 66, 28)
+	d.showOverlay(box, 68, 29)
 }
 
 // applyConfig makes a new configuration live without restarting.
