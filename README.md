@@ -18,6 +18,41 @@ or artwork.
 > misleading zero. Review commands and permissions before using lifecycle
 > actions.
 
+## Install
+
+Prebuilt binaries for Linux, macOS and Windows (amd64 and arm64) are attached
+to each [GitHub release](https://github.com/M1XZG/docktop/releases), along
+with a `checksums.txt` file. They are static builds with no runtime
+dependencies beyond the Docker CLI (or `runc` on Linux).
+
+On Linux or macOS, download the archive for your platform, verify it and put
+the binary on your `PATH`:
+
+```sh
+VERSION=0.1.0   # the release you want
+OS=linux        # or darwin
+ARCH=amd64      # or arm64
+curl -LO "https://github.com/M1XZG/docktop/releases/download/v${VERSION}/docktop_${VERSION}_${OS}_${ARCH}.tar.gz"
+curl -LO "https://github.com/M1XZG/docktop/releases/download/v${VERSION}/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+tar -xzf "docktop_${VERSION}_${OS}_${ARCH}.tar.gz" docktop
+sudo install docktop /usr/local/bin/
+```
+
+The macOS binaries are not signed or notarised. If Gatekeeper blocks the
+first run, clear the quarantine flag after checking the checksum:
+
+```sh
+xattr -d com.apple.quarantine /usr/local/bin/docktop
+```
+
+On Windows, download `docktop_<version>_windows_amd64.zip` (or `arm64`),
+extract `docktop.exe` and run it from Windows Terminal or PowerShell.
+
+Releases are built by GoReleaser when a `v*` tag is pushed. Running the
+Release workflow manually produces a snapshot build as a workflow artifact
+without publishing anything.
+
 ## Run from source
 
 Requires Go 1.18 or newer, a Docker CLI and a reachable Docker Engine:
@@ -110,6 +145,5 @@ config persistence and the rendered terminal layout.
 
 ## Roadmap
 
-- Prebuilt, checksummed releases for Linux, macOS and Windows.
 - More runtime integration tests on real Linux runC deployments.
 - Additional themes and carefully scoped remote-runtime support.
