@@ -203,23 +203,7 @@ func TestSettingsFormSavesAndAppliesLive(t *testing.T) {
 	if !d.overlay {
 		t.Fatal("settings did not open")
 	}
-	_, page := d.pages.GetFrontPage()
-	var form *tview.Form
-	var find func(p tview.Primitive)
-	find = func(p tview.Primitive) {
-		switch v := p.(type) {
-		case *tview.Form:
-			form = v
-		case *tview.Flex:
-			for i := 0; i < v.GetItemCount(); i++ {
-				find(v.GetItem(i))
-			}
-		}
-	}
-	find(page)
-	if form == nil {
-		t.Fatal("no form in settings overlay")
-	}
+	form := settingsForm(t, d)
 	form.GetFormItemByLabel("Refresh (seconds)").(*tview.InputField).SetText("5")
 	form.GetFormItemByLabel("Show System row").(*tview.Checkbox).SetChecked(false)
 	for i := 0; i < form.GetFormItemCount(); i++ {
@@ -260,6 +244,31 @@ func TestSettingsRejectsBadInput(t *testing.T) {
 	form.GetButton(form.GetButtonIndex("Apply")).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
 	if !d.overlay || !strings.Contains(status.GetText(true), "thresholds") {
 		t.Fatalf("bad thresholds should keep the form open with an error: %q", status.GetText(true))
+	}
+	form.GetFormItemByLabel("Refresh (seconds)").(*tview.InputField).SetText("NaN")
+	form.GetButton(form.GetButtonIndex("Apply")).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
+	if !d.overlay || !strings.Contains(status.GetText(true), "refresh") {
+		t.Fatalf("non-finite interval should show a refresh error: %q", status.GetText(true))
+	}
+
+}
+
+func TestSettingsRespectSessionOverrides(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Shell, cfg.ReadOnly = "/bin/bash", true
+	d := New(&engine.Demo{}, Options{Config: cfg, Shell: "/bin/ash", ReadOnly: true, LockReadOnly: true})
+	d.settings()
+	form := settingsForm(t, d)
+	if shell := form.GetFormItemByLabel("Shell command").(*tview.InputField).GetText(); shell != "/bin/ash" {
+		t.Fatalf("settings show %q instead of the active shell", shell)
+	}
+	press := func(label string) {
+		form.GetButton(form.GetButtonIndex(label)).InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), nil)
+	}
+	press("Defaults")
+	press("Apply")
+	if !d.options.ReadOnly || d.options.Config.ReadOnly || d.options.Shell != DefaultConfig().Shell {
+		t.Fatalf("Defaults should reset preferences without disabling forced read-only: %+v", d.options)
 	}
 }
 
@@ -316,8 +325,7 @@ func TestSettingsArrowKeysMoveFocus(t *testing.T) {
 	d.settings()
 	form := settingsForm(t, d)
 	press := func(key tcell.Key) {
-		event := form.GetInputCapture()(tcell.NewEventKey(key, 0, tcell.ModNone))
-		form.InputHandler()(event, func(p tview.Primitive) { d.app.SetFocus(p) })
+		form.InputHandler()(tcell.NewEventKey(key, 0, tcell.ModNone), func(p tview.Primitive) { d.app.SetFocus(p) })
 	}
 	press(tcell.KeyDown)
 	press(tcell.KeyDown)

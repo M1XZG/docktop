@@ -15,16 +15,12 @@ import (
 // file; Apply changes this session only.
 func (d *Dashboard) settings() {
 	cfg := d.options.Config
-	cfg.ReadOnly = d.options.ReadOnly && !d.lockedReadOnly || cfg.ReadOnly
-	if cfg.Shell == "" {
-		cfg.Shell = d.options.Shell
+	if !d.options.LockReadOnly {
+		cfg.ReadOnly = d.options.ReadOnly
 	}
+	cfg.Shell = d.options.Shell
 	cfg.RefreshSeconds = time.Duration(atomic.LoadInt64(&d.refresh)).Seconds()
-	if _, ok := themes[cfg.Theme]; ok {
-		cfg.Colors = themes[cfg.Theme]
-	} else {
-		cfg.Colors = paletteFor(cfg)
-	}
+	cfg.Colors = paletteFor(cfg)
 
 	form := tview.NewForm().SetItemPadding(0)
 	form.SetBorderPadding(1, 1, 2, 2)
@@ -67,7 +63,7 @@ func (d *Dashboard) settings() {
 	form.AddInputField("Gauge critical at %", format(cfg.CriticalPercent), 6, number, nil)
 	form.AddCheckbox("Square borders", cfg.SquareBorders, nil)
 
-	names := append(append([]string{}, themeNames...), Custom)
+	names := themeNames
 	themeIndex := len(names) - 1
 	for i, n := range names {
 		if n == cfg.Theme {
@@ -117,7 +113,7 @@ func (d *Dashboard) settings() {
 		check := func(label string) bool { return form.GetFormItemByLabel(label).(*tview.Checkbox).IsChecked() }
 		var err error
 		if next.RefreshSeconds, err = strconv.ParseFloat(text("Refresh (seconds)"), 64); err != nil ||
-			next.RefreshSeconds < MinRefresh || next.RefreshSeconds > MaxRefresh {
+			!(next.RefreshSeconds >= MinRefresh && next.RefreshSeconds <= MaxRefresh) {
 			return next, fmt.Errorf("refresh must be between %g and %g seconds", MinRefresh, MaxRefresh)
 		}
 		_, next.Sort = form.GetFormItemByLabel("Default sort").(*tview.DropDown).GetCurrentOption()
@@ -130,7 +126,7 @@ func (d *Dashboard) settings() {
 		next.HideSystemRow, next.SquareBorders = !check("Show System row"), check("Square borders")
 		warn, e1 := strconv.ParseFloat(text("Gauge warning at %"), 64)
 		crit, e2 := strconv.ParseFloat(text("Gauge critical at %"), 64)
-		if e1 != nil || e2 != nil || warn <= 0 || crit > 100 || warn >= crit {
+		if e1 != nil || e2 != nil || !(0 < warn && warn < crit && crit <= 100) {
 			return next, fmt.Errorf("gauge thresholds need 0 < warning < critical ≤ 100")
 		}
 		next.WarnPercent, next.CriticalPercent = warn, crit
@@ -173,6 +169,7 @@ func (d *Dashboard) settings() {
 	form.AddButton("Apply", func() { submit(false) })
 	form.AddButton("Defaults", func() {
 		def := DefaultConfig()
+		form.GetFormItemByLabel("Shell command").(*tview.InputField).SetText(def.Shell)
 		form.GetFormItemByLabel("Refresh (seconds)").(*tview.InputField).SetText(format(def.RefreshSeconds))
 		form.GetFormItemByLabel("Default sort").(*tview.DropDown).SetCurrentOption(0)
 		for _, label := range []string{"Reverse sort", "Running containers only", "Read-only (no actions/shell)", "Square borders"} {
@@ -233,10 +230,9 @@ func (d *Dashboard) settings() {
 
 // applyConfig makes a new configuration live without restarting.
 func (d *Dashboard) applyConfig(next Config) {
-	next.Filter = d.options.Config.Filter
 	d.options.Config = next
 	atomic.StoreInt64(&d.refresh, int64(next.RefreshSeconds*float64(time.Second)))
-	d.options.ReadOnly = next.ReadOnly || d.lockedReadOnly
+	d.options.ReadOnly = next.ReadOnly || d.options.LockReadOnly
 	d.options.Shell = next.Shell
 	d.gridWidth = -1
 	d.applyTheme()

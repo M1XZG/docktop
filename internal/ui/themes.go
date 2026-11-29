@@ -25,7 +25,7 @@ type Palette struct {
 // Custom is the theme name that uses the colours saved in the config.
 const Custom = "custom"
 
-var themeNames = []string{"midnight", "ember", "nord", "dracula", "gruvbox", "solarized", "mono"}
+var themeNames = []string{"midnight", "ember", "nord", "dracula", "gruvbox", "solarized", "mono", Custom}
 
 var themes = map[string]Palette{
 	"midnight":  {"#10141f", "#dce3ef", "#65728c", "#61d6b4", "#34445e", "#ae8fe8", "#71b8ee", "#e5c07b", "#ef6b73"},
@@ -49,14 +49,10 @@ func paletteFor(c Config) Palette {
 		return p
 	}
 	p, base := c.Colors, themes["midnight"]
-	for _, f := range []struct {
-		v *string
-		d string
-	}{{&p.Background, base.Background}, {&p.Text, base.Text},
-		{&p.Muted, base.Muted}, {&p.Accent, base.Accent}, {&p.Border, base.Border}, {&p.Secondary, base.Secondary},
-		{&p.Memory, base.Memory}, {&p.Warning, base.Warning}, {&p.Critical, base.Critical}} {
-		if _, err := parseHex(*f.v); err != nil {
-			*f.v = f.d
+	defaults := base.fields()
+	for i, f := range p.fields() {
+		if _, err := parseHex(*f.Value); err != nil {
+			*f.Value = *defaults[i].Value
 		}
 	}
 	return p

@@ -29,7 +29,7 @@ const (
 
 var sorts = []string{"name", "cpu", "memory", "network", "state"}
 
-func validSort(s string) bool {
+func ValidSort(s string) bool {
 	for _, name := range sorts {
 		if name == s {
 			return true
@@ -39,7 +39,7 @@ func validSort(s string) bool {
 }
 
 func DefaultConfig() Config {
-	return Config{Theme: "midnight", Colors: themes["midnight"], Sort: "name", RefreshSeconds: 2,
+	return Config{Theme: "midnight", Colors: themes["midnight"], Sort: "name", RefreshSeconds: 2, Shell: "/bin/sh",
 		WarnPercent: 60, CriticalPercent: 85}
 }
 
@@ -47,7 +47,10 @@ func DefaultConfig() Config {
 // the dashboard.
 func (c *Config) normalise() {
 	d := DefaultConfig()
-	if !validSort(c.Sort) {
+	if c.Shell == "" {
+		c.Shell = d.Shell
+	}
+	if !ValidSort(c.Sort) {
 		c.Sort = d.Sort
 	}
 	if !ValidTheme(c.Theme) {
