@@ -38,7 +38,8 @@ type Dashboard struct {
 	host                                engine.Host
 	system                              systemView
 	rawSystem                           engine.System
-	headerRows                          int
+	headerRows, gridWidth               int
+	colKey, colValue                    []int
 	detailErr                           string
 	detailAt                            time.Time
 	detailGeneration, contentGeneration int
