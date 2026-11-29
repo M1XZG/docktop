@@ -119,7 +119,7 @@ been exercised on Linux; native macOS testing is still needed.
 <details>
 <summary>Run from source</summary>
 
-Requires Go 1.18 or newer, a Docker CLI and a reachable Docker Engine:
+Requires Go 1.26 or newer, a Docker CLI and a reachable Docker Engine:
 
 ```sh
 go run ./cmd/docktop
