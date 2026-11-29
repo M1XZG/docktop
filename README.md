@@ -13,6 +13,12 @@ and Windows, with host totals and per-container charts visible side by side.
 
 **[Download the latest release](https://github.com/M1XZG/docktop/releases/latest)**
 for your OS and architecture. No Go installation is needed to run a release.
+Homebrew users can install a source-built version from the
+[M1XZG tap](https://github.com/M1XZG/homebrew-tap):
+
+```sh
+brew install m1xzg/tap/docktop
+```
 
 [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Licence](LICENSE)
 
