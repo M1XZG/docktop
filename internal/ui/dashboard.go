@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -19,6 +18,7 @@ type Options struct {
 	Config         Config
 	Refresh        time.Duration
 	ReadOnly       bool
+	LockReadOnly   bool
 	Shell, Version string
 }
 
@@ -38,7 +38,6 @@ type Dashboard struct {
 	details                              engine.Details
 	host                                 engine.Host
 	system                               systemView
-	rawSystem                            engine.System
 	headerRows, gridWidth                int
 	colKey, colValue                     []int
 	detailErr                            string
@@ -49,29 +48,23 @@ type Dashboard struct {
 	accent, text, muted, bg, border      tcell.Color
 	secondary, memColour, warn, critical tcell.Color
 	refresh                              int64
-	lockedReadOnly                       bool
 }
 
 func New(backend engine.Backend, options Options) *Dashboard {
 	if options.Refresh <= 0 {
-		options.Refresh = 2 * time.Second
+		options.Refresh = time.Duration(DefaultConfig().RefreshSeconds * float64(time.Second))
 	}
 	if options.Shell == "" {
-		if runtime.GOOS == "windows" {
-			options.Shell = "cmd"
-		} else {
-			options.Shell = "/bin/sh"
-		}
+		options.Shell = DefaultConfig().Shell
 	}
 	d := &Dashboard{app: tview.NewApplication(), backend: backend, options: options,
-		histories: map[string]*history{}, tab: "details", refresh: int64(options.Refresh),
-		lockedReadOnly: options.ReadOnly && !options.Config.ReadOnly}
+		histories: map[string]*history{}, tab: "details", refresh: int64(options.Refresh)}
 	d.header = tview.NewTextView().SetDynamicColors(true)
 	d.footer = tview.NewTextView().SetDynamicColors(true)
 	d.info = tview.NewTextView().SetDynamicColors(true)
 	d.info.SetBorder(true).SetTitle(" Selected container ")
 	d.content = tview.NewTextView().SetDynamicColors(false).SetScrollable(true).SetWrap(false)
-	d.content.SetBorder(true).SetTitle(" Details  [1] / logs [2] / processes [3] ")
+	d.content.SetBorder(true)
 	d.table = tview.NewTable().SetSelectable(true, false).SetFixed(1, 0)
 	d.table.SetBorder(true).SetTitle(" Containers ")
 	d.table.SetSelectedFunc(func(_, _ int) { d.menu() })
@@ -190,11 +183,13 @@ func (d *Dashboard) applySnapshot(items []engine.Container) {
 			delete(d.histories, id)
 		}
 	}
+	previousID := d.selectedID
 	d.rebuildList()
 	if d.ctx != nil && !d.overlay && time.Since(d.detailAt) > 10*time.Second {
 		d.loadDetails()
 	}
-	if d.ctx != nil && remoteTab(d.tab) && !d.overlay {
+	// A selection change already requested content for the new container.
+	if d.ctx != nil && previousID == d.selectedID && remoteTab(d.tab) && !d.overlay {
 		d.loadContent()
 	}
 }
@@ -388,8 +383,7 @@ func (d *Dashboard) loadContent() {
 }
 
 func (d *Dashboard) applySystem(s engine.System) {
-	d.system = deriveSystem(s, d.rawSystem)
-	d.rawSystem = s
+	d.system = deriveSystem(s, d.system.System)
 }
 
 func (d *Dashboard) render() {
@@ -403,6 +397,7 @@ func (d *Dashboard) render() {
 }
 
 func (d *Dashboard) renderSelected() {
+	d.content.SetTitle(" " + strings.Title(d.tab) + " · 1 details / 2 logs / 3 processes / 4 stats · z zoom · Tab scroll ")
 	c, ok := d.selected()
 	if !ok {
 		d.info.SetText(" No containers match. Press a to include stopped containers or / to change the filter.")
@@ -514,7 +509,6 @@ func (d *Dashboard) renderSelected() {
 		}
 		d.content.SetText(engine.Clean(text))
 	}
-	d.content.SetTitle(" " + strings.Title(d.tab) + " · 1 details / 2 logs / 3 processes / 4 stats · z zoom · Tab scroll ")
 }
 
 func remoteTab(tab string) bool { return tab == "logs" || tab == "processes" }
@@ -710,7 +704,7 @@ func (d *Dashboard) input(event *tcell.EventKey) *tcell.EventKey {
 		d.rebuildList()
 		d.render()
 	case 't':
-		names := append(append([]string{}, themeNames...), Custom)
+		names := themeNames
 		next := names[0]
 		for i, name := range names {
 			if name == d.options.Config.Theme {
@@ -731,21 +725,16 @@ func (d *Dashboard) input(event *tcell.EventKey) *tcell.EventKey {
 		}
 		d.render()
 	case '1', '2', '3', '4', 'l', 'p':
-		d.tab = "details"
+		tab := "details"
 		switch event.Rune() {
 		case '2', 'l':
-			d.tab = "logs"
+			tab = "logs"
 		case '3', 'p':
-			d.tab = "processes"
+			tab = "processes"
 		case '4':
-			d.tab = "stats"
+			tab = "stats"
 		}
-		d.content.SetText("Loading…")
-		d.content.ScrollToBeginning()
-		d.renderSelected()
-		if d.ctx != nil && remoteTab(d.tab) {
-			d.loadContent()
-		}
+		d.showTab(tab)
 	case 'z':
 		d.zoom = !d.zoom
 		if d.zoom {
@@ -760,6 +749,16 @@ func (d *Dashboard) input(event *tcell.EventKey) *tcell.EventKey {
 		return event
 	}
 	return nil
+}
+
+func (d *Dashboard) showTab(tab string) {
+	d.tab = tab
+	d.content.SetText("Loading…")
+	d.content.ScrollToBeginning()
+	d.renderSelected()
+	if d.ctx != nil && remoteTab(tab) {
+		d.loadContent()
+	}
 }
 
 func (d *Dashboard) closeOverlay() {
@@ -807,24 +806,10 @@ func (d *Dashboard) menu() {
 		}
 		list.AddItem("shell", "", 0, func() { d.closeOverlay(); d.shell() })
 	}
-	list.AddItem("logs", "", 0, func() {
-		d.closeOverlay()
-		d.tab = "logs"
-		d.content.SetText("Loading…")
-		d.renderSelected()
-		if d.ctx != nil {
-			d.loadContent()
-		}
-	})
-	list.AddItem("processes", "", 0, func() {
-		d.closeOverlay()
-		d.tab = "processes"
-		d.content.SetText("Loading…")
-		d.renderSelected()
-		if d.ctx != nil {
-			d.loadContent()
-		}
-	})
+	for _, tab := range []string{"logs", "processes"} {
+		tab := tab
+		list.AddItem(tab, "", 0, func() { d.closeOverlay(); d.showTab(tab) })
+	}
 	list.AddItem("cancel", "", 0, d.closeOverlay)
 	d.showOverlay(list, 48, list.GetItemCount()+2)
 }

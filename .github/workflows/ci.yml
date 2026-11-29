@@ -22,6 +22,14 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
           cache: true
-      - run: gofmt -w cmd internal
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-latest' && matrix.go-version == 'stable'
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [[ -n "$unformatted" ]]; then
+            printf 'Run gofmt on:\n%s\n' "$unformatted"
+            exit 1
+          fi
       - run: go test ./...
       - run: go vet ./...

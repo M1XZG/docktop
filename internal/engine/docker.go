@@ -11,16 +11,14 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
 type Docker struct {
 	http          *http.Client
-	transport     *http.Transport
 	prefix, label string
 	args          []string
-	previous      map[string]dockerStats
+	previous      map[string]cpuSample
 	local         bool
 }
 
@@ -35,7 +33,7 @@ func NewDocker(ctx context.Context, dockerContext string) (*Docker, error) {
 		return nil, fmt.Errorf("Docker CLI is required: %w", err)
 	}
 	t := dockerTransport(args)
-	d := &Docker{http: &http.Client{Transport: t, Timeout: 25 * time.Second}, transport: t, args: args, label: label, previous: map[string]dockerStats{}}
+	d := &Docker{http: &http.Client{Transport: t, Timeout: 25 * time.Second}, args: args, label: label}
 	var version struct {
 		APIVersion string `json:"ApiVersion"`
 	}
@@ -82,7 +80,7 @@ func (d *Docker) System(context.Context) (System, error) {
 }
 
 func (d *Docker) Name() string { return d.label }
-func (d *Docker) Close()       { d.transport.CloseIdleConnections() }
+func (d *Docker) Close()       { d.http.CloseIdleConnections() }
 
 func (d *Docker) request(ctx context.Context, method, path string, result interface{}) error {
 	req, err := http.NewRequestWithContext(ctx, method, "http://localhost"+d.prefix+path, nil)
@@ -130,17 +128,17 @@ type dockerCPU struct {
 	} `json:"throttling_data"`
 }
 
-type dockerBlkio []struct {
+type blockIO []struct {
 	Op    string
 	Value uint64
 }
 
-func (b dockerBlkio) sum() (read, write uint64) {
+func (b blockIO) sum() (read, write uint64) {
 	for _, x := range b {
-		switch strings.ToLower(x.Op) {
-		case "read":
+		switch {
+		case strings.EqualFold(x.Op, "read"):
 			read += x.Value
-		case "write":
+		case strings.EqualFold(x.Op, "write"):
 			write += x.Value
 		}
 	}
@@ -165,13 +163,18 @@ type dockerStats struct {
 		TxDropped uint64 `json:"tx_dropped"`
 	}
 	Blkio struct {
-		Bytes dockerBlkio `json:"io_service_bytes_recursive"`
-		Ops   dockerBlkio `json:"io_serviced_recursive"`
+		Bytes blockIO `json:"io_service_bytes_recursive"`
+		Ops   blockIO `json:"io_serviced_recursive"`
 	} `json:"blkio_stats"`
 	Pids struct{ Current, Limit uint64 } `json:"pids_stats"`
 }
 
-func dockerMetrics(s dockerStats, previous dockerStats) Metrics {
+func (s *dockerStats) sample() cpuSample {
+	u, t := s.CPU.CPUUsage, s.CPU.Throttling
+	return cpuSample{at: s.Read, total: u.Total, user: u.User, kernel: u.Kernel, system: s.CPU.System, periods: t.Periods, throttled: t.Throttled}
+}
+
+func dockerMetrics(s dockerStats, previous cpuSample) Metrics {
 	m := Metrics{At: s.Read, Memory: s.Memory.Usage, MemoryRaw: s.Memory.Usage, MemoryLimit: s.Memory.Limit,
 		MemoryAvailable: s.Memory.Limit > 0, NetworkAvailable: len(s.Networks) > 0,
 		DiskAvailable: s.Blkio.Bytes != nil, OpsAvailable: s.Blkio.Ops != nil,
@@ -180,31 +183,24 @@ func dockerMetrics(s dockerStats, previous dockerStats) Metrics {
 		m.At = time.Now()
 	}
 	memoryBreakdown(&m, s.Memory.Stats)
-	cache := s.Memory.Stats["total_inactive_file"]
-	if cache == 0 {
-		cache = s.Memory.Stats["inactive_file"]
-	}
-	if cache <= m.Memory {
-		m.Memory -= cache
-	}
 	cpus := s.CPU.Online
 	if cpus == 0 {
 		cpus = uint64(len(s.CPU.CPUUsage.CPUs))
 	}
 	m.OnlineCPUs = cpus
-	if !previous.Read.IsZero() && s.CPU.System > previous.CPU.System && s.CPU.CPUUsage.Total >= previous.CPU.CPUUsage.Total && cpus > 0 {
-		scale := float64(cpus) * 100 / float64(s.CPU.System-previous.CPU.System)
-		m.CPU = float64(s.CPU.CPUUsage.Total-previous.CPU.CPUUsage.Total) * scale
+	if !previous.at.IsZero() && s.CPU.System > previous.system && s.CPU.CPUUsage.Total >= previous.total && cpus > 0 {
+		scale := float64(cpus) * 100 / float64(s.CPU.System-previous.system)
+		m.CPU = float64(s.CPU.CPUUsage.Total-previous.total) * scale
 		m.CPUAvailable = true
-		u, k := s.CPU.CPUUsage, previous.CPU.CPUUsage
-		if u.User >= k.User && u.Kernel >= k.Kernel && u.User+u.Kernel > 0 {
-			m.CPUUser = float64(u.User-k.User) * scale
-			m.CPUKernel = float64(u.Kernel-k.Kernel) * scale
+		u := s.CPU.CPUUsage
+		if u.User >= previous.user && u.Kernel >= previous.kernel && u.User+u.Kernel > 0 {
+			m.CPUUser = float64(u.User-previous.user) * scale
+			m.CPUKernel = float64(u.Kernel-previous.kernel) * scale
 			m.CPUSplit = true
 		}
 	}
-	t, pt := s.CPU.Throttling, previous.CPU.Throttling
-	throttle(&m, t.Periods, t.Throttled, t.Time, pt.Periods, pt.Throttled, !previous.Read.IsZero())
+	t := s.CPU.Throttling
+	throttle(&m, t.Periods, t.Throttled, t.Time, previous.periods, previous.throttled, !previous.at.IsZero())
 	names := make([]string, 0, len(s.Networks))
 	for name := range s.Networks {
 		names = append(names, name)
@@ -244,10 +240,6 @@ func (d *Docker) Snapshot(ctx context.Context) ([]Container, error) {
 		return nil, err
 	}
 	containers := make([]Container, len(list))
-	next := map[string]dockerStats{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, 6)
 	for i, item := range list {
 		name := item.ID
 		if len(item.Names) > 0 {
@@ -255,36 +247,17 @@ func (d *Docker) Snapshot(ctx context.Context) ([]Container, error) {
 		}
 		containers[i] = Container{ID: item.ID, Name: name, Image: item.Image, State: item.State, Status: item.Status,
 			Group: item.Labels["com.docker.compose.project"], Created: time.Unix(item.Created, 0)}
-		if item.State != "running" && item.State != "paused" {
-			continue
-		}
-		wg.Add(1)
-		go func(i int, id string) {
-			defer wg.Done()
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			defer func() { <-slots }()
-			var s dockerStats
-			if err := d.request(ctx, "GET", "/containers/"+url.PathEscape(id)+"/stats?stream=false&one-shot=true", &s); err != nil {
-				containers[i].Metrics.Error = err.Error()
-				return
-			}
-			containers[i].Metrics = dockerMetrics(s, d.previous[id])
-			mu.Lock()
-			next[id] = s
-			mu.Unlock()
-		}(i, item.ID)
 	}
-	wg.Wait()
-	d.previous = next
-	return containers, nil
+	return collect(ctx, containers, &d.previous, func(id string, prev cpuSample) (Metrics, cpuSample, error) {
+		var s dockerStats
+		if err := d.request(ctx, "GET", "/containers/"+url.PathEscape(id)+"/stats?stream=false&one-shot=true", &s); err != nil {
+			return Metrics{}, cpuSample{}, err
+		}
+		return dockerMetrics(s, prev), s.sample(), nil
+	})
 }
 
 type dockerInspect struct {
-	ID           string `json:"Id"`
 	Created      string
 	RestartCount int
 	Path         string
@@ -510,7 +483,7 @@ func (d *Docker) Logs(ctx context.Context, id string) (string, error) {
 	out := &cappedBuffer{limit: 1 << 20}
 	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
-	return Clean(out.String()), err
+	return Clean(out.buf.String()), err
 }
 func (d *Docker) Processes(ctx context.Context, id string) (string, error) {
 	return d.cli(ctx, id, "top")

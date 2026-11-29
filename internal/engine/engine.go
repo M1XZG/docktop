@@ -129,6 +129,13 @@ func Rate(current, previous uint64, seconds float64) float64 {
 
 // memoryBreakdown fills anonymous/file/swap/fault figures from cgroup v1 or v2 keys.
 func memoryBreakdown(m *Metrics, raw map[string]uint64) {
+	cache := raw["total_inactive_file"]
+	if cache == 0 {
+		cache = raw["inactive_file"]
+	}
+	if cache <= m.Memory {
+		m.Memory -= cache
+	}
 	pick := func(keys ...string) (uint64, bool) {
 		for _, k := range keys {
 			if v, ok := raw[k]; ok {

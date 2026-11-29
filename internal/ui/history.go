@@ -1,18 +1,12 @@
 package ui
 
-import (
-	"time"
-
-	"github.com/M1XZG/docktop/internal/engine"
-)
+import "github.com/M1XZG/docktop/internal/engine"
 
 const historyLimit = 120
 
 type point struct {
-	At                                                             time.Time
-	CPU, Memory, Rx, Tx, Read, Write                               float64
-	RxPackets, TxPackets, ReadOps, WriteOps, MajorFaults           float64
-	CPUAvailable, MemoryAvailable, NetworkAvailable, DiskAvailable bool
+	CPU, Memory, Rx, Tx, Read, Write                     float64
+	RxPackets, TxPackets, ReadOps, WriteOps, MajorFaults float64
 }
 
 type history struct {
@@ -24,9 +18,7 @@ func (h *history) add(m engine.Metrics) {
 	if m.At.IsZero() || !m.At.After(h.last.At) {
 		return
 	}
-	p := point{At: m.At, CPU: m.CPU, Memory: float64(m.Memory), CPUAvailable: m.CPUAvailable,
-		MemoryAvailable: m.MemoryAvailable, DiskAvailable: m.DiskAvailable,
-		NetworkAvailable: m.NetworkAvailable}
+	p := point{CPU: m.CPU, Memory: float64(m.Memory)}
 	seconds := m.At.Sub(h.last.At).Seconds()
 	if !h.last.At.IsZero() {
 		if m.NetworkAvailable && h.last.NetworkAvailable {

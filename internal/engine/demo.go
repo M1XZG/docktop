@@ -17,19 +17,24 @@ func (d *Demo) Name() string { return "DEMO / simulated metrics" }
 func (d *Demo) Close()       {}
 func (d *Demo) Snapshot(context.Context) ([]Container, error) {
 	d.Tick++
+	d.cpuBusy += uint64(d.busyFraction() * 800)
 	names := []string{"gateway", "api", "postgres", "redis", "worker", "backup"}
 	images := []string{"nginx:alpine", "app:latest", "postgres:17", "redis:7", "worker:latest", "restic:latest"}
 	result := make([]Container, len(names))
 	for i, name := range names {
+		result[i] = Container{ID: fmt.Sprintf("demo-%d", i), Name: name, Image: images[i], Group: "example-stack",
+			State: "running", Status: "Up 3 hours (healthy)", Created: time.Now().Add(-3 * time.Hour)}
+		if name == "backup" {
+			result[i].State, result[i].Status = "exited", "Exited (0)"
+			continue
+		}
 		x := float64(d.Tick + i*9)
 		usage := float64(120+i*45) + 40*math.Sin(x/8)
-		result[i] = Container{ID: fmt.Sprintf("demo-%d", i), Name: name, Image: images[i], Group: "example-stack",
-			State: "running", Status: "Up 3 hours (healthy)", Created: time.Now().Add(-3 * time.Hour),
-			Metrics: Metrics{At: time.Unix(int64(d.Tick), 0), CPU: 20 + 18*math.Sin(x/4), CPUAvailable: true,
-				Memory: uint64(usage * 1024 * 1024), MemoryLimit: 1024 * 1024 * 1024, MemoryAvailable: true,
-				Rx: uint64(d.Tick*130000 + i*42000), Tx: uint64(d.Tick*74000 + i*21000),
-				Read: uint64(d.Tick * 52000), Write: uint64(d.Tick * 28000),
-				NetworkAvailable: true, DiskAvailable: true, PIDs: uint64(8 + i*3), PIDsLimit: 512, OnlineCPUs: 8}}
+		result[i].Metrics = Metrics{At: time.Unix(int64(d.Tick), 0), CPU: 20 + 18*math.Sin(x/4), CPUAvailable: true,
+			Memory: uint64(usage * 1024 * 1024), MemoryLimit: 1024 * 1024 * 1024, MemoryAvailable: true,
+			Rx: uint64(d.Tick*130000 + i*42000), Tx: uint64(d.Tick*74000 + i*21000),
+			Read: uint64(d.Tick * 52000), Write: uint64(d.Tick * 28000),
+			NetworkAvailable: true, DiskAvailable: true, PIDs: uint64(8 + i*3), PIDsLimit: 512, OnlineCPUs: 8}
 		m := &result[i].Metrics
 		m.MemoryRaw = m.Memory + 48<<20
 		m.CPUUser, m.CPUKernel, m.CPUSplit = m.CPU*0.7, m.CPU*0.3, true
@@ -41,9 +46,6 @@ func (d *Demo) Snapshot(context.Context) ([]Container, error) {
 		m.ReadOps, m.WriteOps, m.OpsAvailable = m.Read/4096, m.Write/4096, true
 		m.Interfaces = []Interface{{Name: "eth0", Rx: m.Rx, Tx: m.Tx, RxPackets: m.RxPackets, TxPackets: m.TxPackets, RxDropped: m.RxDropped}}
 	}
-	result[5].State = "exited"
-	result[5].Status = "Exited (0)"
-	result[5].Metrics = Metrics{}
 	return result, nil
 }
 func (d *Demo) Inspect(_ context.Context, id string) (Details, error) {
@@ -58,10 +60,11 @@ func (d *Demo) Inspect(_ context.Context, id string) (Details, error) {
 func (d *Demo) HostInfo(context.Context) (Host, error) {
 	return Host{Name: "demo-host", Version: "simulated", CPUs: 8, Memory: 16 << 30, Images: 12}, nil
 }
+func (d *Demo) busyFraction() float64 { return 0.35 + 0.2*math.Sin(float64(d.Tick)/6) }
+
 func (d *Demo) System(context.Context) (System, error) {
 	t := uint64(d.Tick)
-	busy := 0.35 + 0.2*math.Sin(float64(d.Tick)/6)
-	d.cpuBusy += uint64(busy * 800)
+	busy := d.busyFraction()
 	return System{At: time.Unix(int64(d.Tick), 0), Hostname: "demo-host", CPUs: 8,
 		CPUBusy: d.cpuBusy, CPUTotal: t * 800, MemTotal: 16 << 30, MemAvailable: 9<<30 + t%40<<24,
 		SwapTotal: 4 << 30, SwapFree: 3 << 30, Load: [3]float64{2.4 + busy, 2.1, 1.7},

@@ -28,13 +28,9 @@ func run() error {
 	backendName := flag.String("backend", "docker", "docker or runc")
 	dockerContext := flag.String("context", "", "Docker context (default: the CLI's active context)")
 	runcRoot := flag.String("runc-root", os.Getenv("RUNC_ROOT"), "runC state root")
-	defaultShell := config.Shell
-	if defaultShell == "" {
-		defaultShell = "/bin/sh"
-	}
 	refresh := flag.Duration("refresh", time.Duration(config.RefreshSeconds*float64(time.Second)), "refresh interval, 500ms to 60s (saved setting is the default)")
 	readOnly := flag.Bool("read-only", config.ReadOnly, "disable lifecycle actions and shells")
-	shell := flag.String("shell", defaultShell, "executable to launch inside the container")
+	shell := flag.String("shell", config.Shell, "executable to launch inside the container")
 	demo := flag.Bool("demo", false, "show a simulated dashboard without a container runtime")
 	once := flag.Bool("once", false, "print a JSON snapshot and exit")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -55,13 +51,7 @@ func run() error {
 	if !ui.ValidTheme(config.Theme) {
 		return fmt.Errorf("unknown theme %q", config.Theme)
 	}
-	found := false
-	for _, s := range []string{"name", "cpu", "memory", "network", "state"} {
-		if s == config.Sort {
-			found = true
-		}
-	}
-	if !found {
+	if !ui.ValidSort(config.Sort) {
 		return fmt.Errorf("unknown sort field %q", config.Sort)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -100,5 +90,11 @@ func run() error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(items)
 	}
-	return ui.New(backend, ui.Options{Config: config, Refresh: *refresh, ReadOnly: *readOnly, Shell: *shell, Version: version}).Run(ctx)
+	lockReadOnly := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "read-only" {
+			lockReadOnly = *readOnly
+		}
+	})
+	return ui.New(backend, ui.Options{Config: config, Refresh: *refresh, ReadOnly: *readOnly, LockReadOnly: lockReadOnly, Shell: *shell, Version: version}).Run(ctx)
 }
