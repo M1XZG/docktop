@@ -262,3 +262,70 @@ func TestSettingsRejectsBadInput(t *testing.T) {
 		t.Fatalf("bad thresholds should keep the form open with an error: %q", status.GetText(true))
 	}
 }
+
+func settingsForm(t *testing.T, d *Dashboard) *tview.Form {
+	t.Helper()
+	_, page := d.pages.GetFrontPage()
+	var form *tview.Form
+	var find func(p tview.Primitive)
+	find = func(p tview.Primitive) {
+		switch v := p.(type) {
+		case *tview.Form:
+			form = v
+		case *tview.Flex:
+			for i := 0; i < v.GetItemCount(); i++ {
+				find(v.GetItem(i))
+			}
+		}
+	}
+	find(page)
+	if form == nil {
+		t.Fatal("no form in settings overlay")
+	}
+	return form
+}
+
+func TestSettingsOverlayHidesTheListBehindIt(t *testing.T) {
+	setConfigHome(t)
+	screen := tcell.NewSimulationScreen("UTF-8")
+	d := New(&engine.Demo{}, Options{Config: DefaultConfig(), Version: "test"})
+	d.app.SetScreen(screen)
+	defer screen.Fini()
+	screen.SetSize(120, 40)
+	d.applySnapshot(mustDemoSnapshot(t, &engine.Demo{}))
+	d.settings()
+	d.app.ForceDraw()
+	form := settingsForm(t, d)
+	fx, fy, fw, fh := form.GetRect()
+	if r, _, _, _ := screen.GetContent(fx-1, fy); r == ' ' {
+		t.Fatalf("gap between the border and the form at column %d", fx-1)
+	}
+	for y := fy; y < fy+fh+3; y++ {
+		for x := fx; x < fx+fw; x++ {
+			r, _, style, _ := screen.GetContent(x, y)
+			if _, bg, _ := style.Decompose(); bg == tcell.ColorDefault || bg == tcell.ColorBlack {
+				t.Fatalf("cell %d,%d (%q) is not painted by the overlay", x, y, r)
+			}
+		}
+	}
+}
+
+func TestSettingsArrowKeysMoveFocus(t *testing.T) {
+	setConfigHome(t)
+	d := New(&engine.Demo{}, Options{Config: DefaultConfig(), Version: "test"})
+	d.settings()
+	form := settingsForm(t, d)
+	press := func(key tcell.Key) {
+		event := form.GetInputCapture()(tcell.NewEventKey(key, 0, tcell.ModNone))
+		form.InputHandler()(event, func(p tview.Primitive) { d.app.SetFocus(p) })
+	}
+	press(tcell.KeyDown)
+	press(tcell.KeyDown)
+	if item, _ := form.GetFocusedItemIndex(); item != 2 {
+		t.Fatalf("two Down presses focused item %d, want 2", item)
+	}
+	press(tcell.KeyUp)
+	if item, _ := form.GetFocusedItemIndex(); item != 1 {
+		t.Fatalf("Up focused item %d, want 1", item)
+	}
+}
