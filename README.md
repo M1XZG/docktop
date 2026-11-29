@@ -3,7 +3,7 @@
 **A live container dashboard for Docker and runC.**
 
 <p align="center">
-  <img src="docs/images/docktop-logo.png" alt="docktop logo: a blue whale carrying container cubes with a pulse line" width="220">
+  <img src="docs/images/docktop-logo.png" alt="docktop logo: a blue whale carrying container cubes with a pulse line" width="400">
 </p>
 
 docktop puts an arrow-key container list beside live CPU, memory, network and
