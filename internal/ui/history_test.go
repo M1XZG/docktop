@@ -8,6 +8,7 @@ import (
 
 	"github.com/M1XZG/docktop/internal/engine"
 	"github.com/gdamore/tcell/v2"
+	"github.com/rivo/tview"
 )
 
 func TestHistoryRatesResetAndBound(t *testing.T) {
@@ -68,8 +69,56 @@ func TestStatsTabShowsLiveCounters(t *testing.T) {
 		t.Error("z did not zoom the detail pane")
 	}
 	d.render()
-	if header := d.header.GetText(true); !strings.Contains(header, "8 CPUs") || !strings.Contains(header, "of host") {
+	if header := d.header.GetText(true); !strings.Contains(header, "Engine simulated") || !strings.Contains(header, "of 8") {
 		t.Errorf("header missing host context: %q", header)
+	}
+}
+
+func TestHeaderShowsSystemAndEngineRows(t *testing.T) {
+	demo := &engine.Demo{}
+	d := New(demo, Options{Config: Config{Theme: "midnight", Sort: "name"}, Version: "test"})
+	d.host, _ = demo.HostInfo(context.Background())
+	for i := 0; i < 2; i++ {
+		items, _ := demo.Snapshot(context.Background())
+		d.applySnapshot(items)
+		s, _ := demo.System(context.Background())
+		d.applySystem(s)
+	}
+	d.render()
+	lines := strings.Split(d.header.GetText(true), "\n")
+	if len(lines) != 3 || d.headerRows != 3 {
+		t.Fatalf("want title, System and engine rows, got %d: %q", len(lines), lines)
+	}
+	for _, want := range []string{"System", "demo-host", "of 8", "MEM", "Load", "Swap 1.0G/4.0G", "Up 2d 14h", "NET ↓"} {
+		if !strings.Contains(lines[1], want) {
+			t.Errorf("System row missing %q: %q", want, lines[1])
+		}
+	}
+	if !strings.Contains(lines[2], "5/6 up") || !strings.Contains(lines[2], "IO r") {
+		t.Errorf("engine row incomplete: %q", lines[2])
+	}
+	for _, width := range []int{80, 120, 200} {
+		for _, line := range d.headerLines(width) {
+			if w := tview.TaggedStringWidth(line); w > width {
+				t.Errorf("width %d: line is %d cells: %q", width, w, line)
+			}
+		}
+	}
+	if narrow := d.headerLines(80); !strings.Contains(narrow[2], "up") {
+		t.Errorf("running count dropped at 80 columns: %q", narrow[2])
+	}
+}
+
+func TestDeriveSystemComputesUsageAndRates(t *testing.T) {
+	at := time.Unix(100, 0)
+	prev := engine.System{At: at, CPUBusy: 100, CPUTotal: 1000, Rx: 1000, Tx: 500}
+	cur := engine.System{At: at.Add(2 * time.Second), CPUBusy: 350, CPUTotal: 2000, Rx: 5000, Tx: 900}
+	v := deriveSystem(cur, prev)
+	if !v.Rates || v.CPU != 25 || v.Rx != 2000 || v.Tx != 200 {
+		t.Fatalf("got CPU %.1f rx %.0f tx %.0f rates %v", v.CPU, v.Rx, v.Tx, v.Rates)
+	}
+	if first := deriveSystem(cur, engine.System{}); first.Rates || first.CPU != 0 {
+		t.Fatalf("first sample should not report rates: %+v", first)
 	}
 }
 

@@ -29,8 +29,9 @@ func NewRunc(root string) (*Runc, error) {
 	}
 	return &Runc{args: args, previous: map[string]runcEvent{}}, nil
 }
-func (r *Runc) Name() string { return "runC" }
-func (r *Runc) Close()       {}
+func (r *Runc) Name() string                           { return "runC" }
+func (r *Runc) Close()                                 {}
+func (r *Runc) System(context.Context) (System, error) { return LocalSystem() }
 func (r *Runc) cli(ctx context.Context, args ...string) ([]byte, error) {
 	return run(ctx, "runc", append(append([]string{}, r.args...), args...)...)
 }

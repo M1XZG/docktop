@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-type Demo struct{ Tick int }
+type Demo struct {
+	Tick    int
+	cpuBusy uint64
+}
 
 func (d *Demo) Name() string { return "DEMO / simulated metrics" }
 func (d *Demo) Close()       {}
@@ -54,6 +57,15 @@ func (d *Demo) Inspect(_ context.Context, id string) (Details, error) {
 }
 func (d *Demo) HostInfo(context.Context) (Host, error) {
 	return Host{Name: "demo-host", Version: "simulated", CPUs: 8, Memory: 16 << 30, Images: 12}, nil
+}
+func (d *Demo) System(context.Context) (System, error) {
+	t := uint64(d.Tick)
+	busy := 0.35 + 0.2*math.Sin(float64(d.Tick)/6)
+	d.cpuBusy += uint64(busy * 800)
+	return System{At: time.Unix(int64(d.Tick), 0), Hostname: "demo-host", CPUs: 8,
+		CPUBusy: d.cpuBusy, CPUTotal: t * 800, MemTotal: 16 << 30, MemAvailable: 9<<30 + t%40<<24,
+		SwapTotal: 4 << 30, SwapFree: 3 << 30, Load: [3]float64{2.4 + busy, 2.1, 1.7},
+		Uptime: 62*time.Hour + time.Duration(d.Tick)*time.Second, Rx: t * 2_400_000, Tx: t * 610_000}, nil
 }
 func (d *Demo) Actions(Container) []string { return nil }
 func (d *Demo) Action(context.Context, string, string) error {
