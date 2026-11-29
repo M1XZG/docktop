@@ -34,7 +34,7 @@ archives:
       - CONTRIBUTING.md
       - SECURITY.md
       - CODE_OF_CONDUCT.md
-      - docs/images/docktop-demo.png
+      - docs/images/*.png
       - third_party/**/*
 
 checksum:

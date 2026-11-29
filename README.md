@@ -32,16 +32,17 @@ In Windows PowerShell:
 ```
 
 To monitor live containers, install the Docker CLI and make sure it can reach a
-running Docker Engine. docktop uses the CLI's active context:
+running Docker Engine. From the extracted folder, start docktop on the CLI's
+active context:
 
 ```sh
-docktop
+./docktop
 ```
 
 To select a different Docker context:
 
 ```sh
-docktop --context my-context
+./docktop --context my-context
 ```
 
 In Windows PowerShell, start the executable from its extracted folder:
@@ -53,7 +54,7 @@ In Windows PowerShell, start the executable from its extracted folder:
 On Linux, runC is also supported:
 
 ```sh
-docktop --backend runc
+./docktop --backend runc
 ```
 
 The dashboard needs a terminal at least **80 columns by 34 rows**. The Docker
@@ -63,7 +64,6 @@ source** below.
 The visual style takes cues from btop and gputaskman. docktop is a separate
 implementation and uses no copied code or artwork.
 
-> Early development. Docker support is being exercised against a real Engine.
 > runC is Linux-only and uses its native CLI. Some fields are unavailable when
 > a runtime does not expose them; docktop reports that rather than drawing a
 > misleading zero. Review commands and permissions before using lifecycle
@@ -81,7 +81,9 @@ On Linux or macOS, set `VERSION` to the release you want, then download,
 verify and install the archive:
 
 ```sh
-VERSION=0.4.3
+(
+set -eu
+VERSION=1.0.0
 OS=linux        # use darwin on macOS
 ARCH=amd64      # or arm64
 ASSET="docktop_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -92,8 +94,9 @@ if [ "$OS" = darwin ]; then
 else
   grep " ${ASSET}$" checksums.txt | sha256sum -c -
 fi
-tar -xzf "docktop_${VERSION}_${OS}_${ARCH}.tar.gz" docktop
+tar -xzf "$ASSET" docktop
 sudo install docktop /usr/local/bin/
+)
 ```
 
 The macOS binaries are not signed or notarised. If Gatekeeper blocks the
@@ -111,8 +114,9 @@ GoReleaser publishes assets when a `v*` tag is pushed. Running the Release
 workflow manually produces a snapshot build as a workflow artifact without
 publishing it.
 
-CI tests the project on Linux, macOS and Windows. Live Docker sampling has
-been exercised on Linux; native macOS testing is still needed.
+CI tests docktop and runs a demo snapshot on Linux, macOS and Windows.
+Live container monitoring has been verified against Docker Engine on Linux.
+It has not been verified with Docker Desktop on macOS or Windows.
 
 </details>
 
