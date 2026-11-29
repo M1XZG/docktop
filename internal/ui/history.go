@@ -11,6 +11,7 @@ const historyLimit = 120
 type point struct {
 	At                                                             time.Time
 	CPU, Memory, Rx, Tx, Read, Write                               float64
+	RxPackets, TxPackets, ReadOps, WriteOps, MajorFaults           float64
 	CPUAvailable, MemoryAvailable, NetworkAvailable, DiskAvailable bool
 }
 
@@ -31,6 +32,15 @@ func (h *history) add(m engine.Metrics) {
 		if m.NetworkAvailable && h.last.NetworkAvailable {
 			p.Rx = engine.Rate(m.Rx, h.last.Rx, seconds)
 			p.Tx = engine.Rate(m.Tx, h.last.Tx, seconds)
+			p.RxPackets = engine.Rate(m.RxPackets, h.last.RxPackets, seconds)
+			p.TxPackets = engine.Rate(m.TxPackets, h.last.TxPackets, seconds)
+		}
+		if m.OpsAvailable && h.last.OpsAvailable {
+			p.ReadOps = engine.Rate(m.ReadOps, h.last.ReadOps, seconds)
+			p.WriteOps = engine.Rate(m.WriteOps, h.last.WriteOps, seconds)
+		}
+		if m.FaultsAvailable && h.last.FaultsAvailable {
+			p.MajorFaults = engine.Rate(m.MajorFaults, h.last.MajorFaults, seconds)
 		}
 		if m.DiskAvailable && h.last.DiskAvailable {
 			p.Read = engine.Rate(m.Read, h.last.Read, seconds)

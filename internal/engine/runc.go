@@ -44,13 +44,17 @@ type runcEvent struct {
 	Type string
 	At   time.Time `json:"-"`
 	Data struct {
-		CPU    struct{ Usage struct{ Total uint64 } }
+		CPU struct {
+			Usage      struct{ Total, Kernel, User uint64 }
+			Throttling struct{ Periods, ThrottledPeriods, ThrottledTime uint64 }
+		}
 		Memory struct {
 			Usage struct{ Usage, Limit uint64 }
+			Swap  *struct{ Usage uint64 }
 			Cache uint64
 			Raw   map[string]uint64
 		}
-		Pids  struct{ Current uint64 }
+		Pids  struct{ Current, Limit uint64 }
 		Blkio struct {
 			Bytes []struct {
 				Op    string
@@ -61,11 +65,16 @@ type runcEvent struct {
 }
 
 func runcMetrics(s, previous runcEvent) Metrics {
-	m := Metrics{At: s.At, Memory: s.Data.Memory.Usage.Usage, MemoryLimit: s.Data.Memory.Usage.Limit,
-		MemoryAvailable: true, PIDs: s.Data.Pids.Current, DiskAvailable: s.Data.Blkio.Bytes != nil}
-	if m.MemoryLimit >= 1<<60 {
-		m.MemoryLimit = 0
+	m := Metrics{At: s.At, Memory: s.Data.Memory.Usage.Usage, MemoryRaw: s.Data.Memory.Usage.Usage,
+		MemoryLimit: unlimited(s.Data.Memory.Usage.Limit), MemoryAvailable: true, PIDs: s.Data.Pids.Current,
+		PIDsLimit: unlimited(s.Data.Pids.Limit), DiskAvailable: s.Data.Blkio.Bytes != nil}
+	memoryBreakdown(&m, s.Data.Memory.Raw)
+	if sw := s.Data.Memory.Swap; sw != nil && !m.SwapAvailable && sw.Usage >= s.Data.Memory.Usage.Usage {
+		// cgroup v1 reports memory+swap combined; v2 reports swap alone.
+		m.Swap, m.SwapAvailable = sw.Usage-s.Data.Memory.Usage.Usage, true
 	}
+	t, pt := s.Data.CPU.Throttling, previous.Data.CPU.Throttling
+	throttle(&m, t.Periods, t.ThrottledPeriods, t.ThrottledTime, pt.Periods, pt.ThrottledPeriods, !previous.At.IsZero())
 	cache := s.Data.Memory.Raw["total_inactive_file"]
 	if cache == 0 {
 		cache = s.Data.Memory.Raw["inactive_file"]
@@ -74,8 +83,13 @@ func runcMetrics(s, previous runcEvent) Metrics {
 		m.Memory -= cache
 	}
 	if !previous.At.IsZero() && s.Data.CPU.Usage.Total >= previous.Data.CPU.Usage.Total && s.At.After(previous.At) {
-		m.CPU = Rate(s.Data.CPU.Usage.Total, previous.Data.CPU.Usage.Total, s.At.Sub(previous.At).Seconds()) / 1e7
+		seconds := s.At.Sub(previous.At).Seconds()
+		u, p := s.Data.CPU.Usage, previous.Data.CPU.Usage
+		m.CPU = Rate(u.Total, p.Total, seconds) / 1e7
 		m.CPUAvailable = true
+		if u.User >= p.User && u.Kernel >= p.Kernel && u.User+u.Kernel > 0 {
+			m.CPUUser, m.CPUKernel, m.CPUSplit = Rate(u.User, p.User, seconds)/1e7, Rate(u.Kernel, p.Kernel, seconds)/1e7, true
+		}
 	}
 	for _, b := range s.Data.Blkio.Bytes {
 		switch strings.ToLower(b.Op) {

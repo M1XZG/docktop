@@ -22,39 +22,104 @@ func TestPercentAndRate(t *testing.T) {
 	}
 }
 
+func decodeDockerStats(t *testing.T, payload string) dockerStats {
+	t.Helper()
+	var s dockerStats
+	if err := json.Unmarshal([]byte(payload), &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestDockerMetricsFromRawCounters(t *testing.T) {
-	base := dockerStats{Read: time.Unix(1, 0)}
-	base.CPU.System = 1_000_000_000
-	base.CPU.CPUUsage.Total = 100_000_000
-	base.CPU.Online = 4
-	next := dockerStats{Read: time.Unix(2, 0)}
-	next.CPU.System = 2_000_000_000
-	next.CPU.CPUUsage.Total = 350_000_000
-	next.CPU.Online = 4
-	next.Memory.Usage = 90
-	next.Memory.Limit = 100
-	next.Memory.Stats = map[string]uint64{"total_inactive_file": 20}
-	next.Networks = map[string]struct {
-		Rx uint64 `json:"rx_bytes"`
-		Tx uint64 `json:"tx_bytes"`
-	}{"eth0": {Rx: 900, Tx: 700}}
-	next.Blkio.Bytes = []struct {
-		Op    string
-		Value uint64
-	}{{Op: "Read", Value: 12}, {Op: "Write", Value: 34}}
+	base := decodeDockerStats(t, `{"read":"2026-01-01T00:00:01Z","cpu_stats":{"cpu_usage":{"total_usage":100000000,"usage_in_usermode":60000000,"usage_in_kernelmode":40000000},"system_cpu_usage":1000000000,"online_cpus":4}}`)
+	// cgroup v2 shape: no io_serviced_recursive, no swap key, unlimited PIDs.
+	next := decodeDockerStats(t, `{"read":"2026-01-01T00:00:02Z",
+		"cpu_stats":{"cpu_usage":{"total_usage":350000000,"usage_in_usermode":260000000,"usage_in_kernelmode":90000000},"system_cpu_usage":2000000000,"online_cpus":4,"throttling_data":{"periods":0}},
+		"memory_stats":{"usage":90,"limit":100,"stats":{"inactive_file":20,"anon":60,"file":30,"pgfault":500,"pgmajfault":7}},
+		"networks":{"eth1":{"rx_bytes":100,"tx_bytes":200,"rx_packets":1,"tx_packets":2,"rx_dropped":3},"eth0":{"rx_bytes":800,"tx_bytes":500,"rx_packets":10,"tx_packets":20,"tx_errors":4}},
+		"blkio_stats":{"io_service_bytes_recursive":[{"op":"read","value":12},{"op":"write","value":34}],"io_serviced_recursive":null},
+		"pids_stats":{"current":14,"limit":18446744073709551615}}`)
 
 	got := dockerMetrics(next, base)
 	if !got.CPUAvailable || got.CPU != 100 {
 		t.Errorf("CPU = %v (available %v), want 100%%", got.CPU, got.CPUAvailable)
 	}
-	if got.Memory != 70 || got.MemoryLimit != 100 || !got.MemoryAvailable {
-		t.Errorf("working set = %d / %d (available %v), want 70 / 100", got.Memory, got.MemoryLimit, got.MemoryAvailable)
+	if !got.CPUSplit || got.CPUUser != 80 || got.CPUKernel != 20 || got.OnlineCPUs != 4 {
+		t.Errorf("CPU split = %v user / %v kernel on %d CPUs (available %v), want 80 / 20 on 4", got.CPUUser, got.CPUKernel, got.OnlineCPUs, got.CPUSplit)
 	}
-	if !got.NetworkAvailable || got.Rx != 900 || got.Tx != 700 {
-		t.Errorf("network counters = %d / %d (available %v)", got.Rx, got.Tx, got.NetworkAvailable)
+	if got.ThrottleQuota {
+		t.Error("throttling should not be reported without a CPU quota")
 	}
-	if !got.DiskAvailable || got.Read != 12 || got.Write != 34 {
-		t.Errorf("disk counters = %d / %d (available %v)", got.Read, got.Write, got.DiskAvailable)
+	if got.Memory != 70 || got.MemoryRaw != 90 || got.MemoryLimit != 100 || !got.MemoryAvailable {
+		t.Errorf("memory = %d working / %d raw / %d limit", got.Memory, got.MemoryRaw, got.MemoryLimit)
+	}
+	if !got.BreakdownOK || got.Anon != 60 || got.File != 30 || got.SwapAvailable {
+		t.Errorf("breakdown = anon %d file %d (ok %v), swap available %v", got.Anon, got.File, got.BreakdownOK, got.SwapAvailable)
+	}
+	if !got.FaultsAvailable || got.PageFaults != 500 || got.MajorFaults != 7 {
+		t.Errorf("faults = %d / %d (available %v)", got.PageFaults, got.MajorFaults, got.FaultsAvailable)
+	}
+	if !got.NetworkAvailable || got.Rx != 900 || got.Tx != 700 || got.RxPackets != 11 || got.TxPackets != 22 || got.RxDropped != 3 || got.TxErrors != 4 {
+		t.Errorf("network totals = %+v", got)
+	}
+	if len(got.Interfaces) != 2 || got.Interfaces[0].Name != "eth0" || got.Interfaces[1].Rx != 100 {
+		t.Errorf("interfaces should be sorted with their own counters: %+v", got.Interfaces)
+	}
+	if !got.DiskAvailable || got.Read != 12 || got.Write != 34 || got.OpsAvailable {
+		t.Errorf("disk = %d / %d (available %v), ops available %v", got.Read, got.Write, got.DiskAvailable, got.OpsAvailable)
+	}
+	if got.PIDs != 14 || got.PIDsLimit != 0 {
+		t.Errorf("PIDs = %d / limit %d, want 14 / unlimited (0)", got.PIDs, got.PIDsLimit)
+	}
+}
+
+func TestDockerThrottlingSwapAndOpsOnCgroupV1(t *testing.T) {
+	base := decodeDockerStats(t, `{"read":"2026-01-01T00:00:01Z","cpu_stats":{"throttling_data":{"periods":100,"throttled_periods":10,"throttled_time":5}}}`)
+	next := decodeDockerStats(t, `{"read":"2026-01-01T00:00:02Z",
+		"cpu_stats":{"throttling_data":{"periods":200,"throttled_periods":35,"throttled_time":900}},
+		"memory_stats":{"usage":50,"limit":100,"stats":{"total_rss":20,"total_cache":25,"total_swap":8,"total_pgfault":3,"total_pgmajfault":1}},
+		"blkio_stats":{"io_serviced_recursive":[{"op":"Read","value":5},{"op":"Write","value":6},{"op":"Total","value":11}]},
+		"pids_stats":{"current":2,"limit":64}}`)
+	got := dockerMetrics(next, base)
+	if !got.ThrottleQuota || got.Throttled != 25 || got.ThrottledTime != 900 {
+		t.Errorf("throttled = %v%% / %d ns (quota %v), want 25%% / 900", got.Throttled, got.ThrottledTime, got.ThrottleQuota)
+	}
+	if !got.BreakdownOK || got.Anon != 20 || got.File != 25 || !got.SwapAvailable || got.Swap != 8 {
+		t.Errorf("v1 breakdown = anon %d file %d swap %d (%v/%v)", got.Anon, got.File, got.Swap, got.BreakdownOK, got.SwapAvailable)
+	}
+	if !got.OpsAvailable || got.ReadOps != 5 || got.WriteOps != 6 || got.PIDsLimit != 64 {
+		t.Errorf("ops = %d / %d (available %v), PID limit %d", got.ReadOps, got.WriteOps, got.OpsAvailable, got.PIDsLimit)
+	}
+}
+
+func TestDockerLimitsAndRuntimeFromInspect(t *testing.T) {
+	var x dockerInspect
+	if err := json.Unmarshal([]byte(`{"State":{"Status":"exited","ExitCode":137,"OOMKilled":true,
+		"Health":{"Status":"unhealthy","FailingStreak":3,"Log":[{"ExitCode":1,"Output":"connection refused\nmore"}]}},
+		"HostConfig":{"NanoCpus":1500000000,"CpusetCpus":"0-1","Memory":536870912,"MemorySwap":-1,"PidsLimit":100,"ReadonlyRootfs":true,"CapAdd":["NET_ADMIN"]}}`), &x); err != nil {
+		t.Fatal(err)
+	}
+	limits := strings.Join(dockerLimits(x), "|")
+	for _, want := range []string{"CPU: 1.50 CPUs, pinned to CPUs 0-1", "Memory: 512.0 MiB", "Swap: unlimited", "PIDs: 100", "OOM killer: enabled"} {
+		if !strings.Contains(limits, want) {
+			t.Errorf("limits %q missing %q", limits, want)
+		}
+	}
+	runtime := strings.Join(dockerRuntime(x), "|")
+	for _, want := range []string{"Read-only root filesystem: yes", "Added capabilities: NET_ADMIN", "Last exit code: 137", "OOM killed: yes",
+		"unhealthy, failing streak 3; last exit 1: connection refused|"} {
+		if !strings.Contains(runtime+"|", want) {
+			t.Errorf("runtime %q missing %q", runtime, want)
+		}
+	}
+}
+
+func TestCountAddsThousandsSeparators(t *testing.T) {
+	for in, want := range map[uint64]string{0: "0", 999: "999", 1000: "1,000", 1575367: "1,575,367"} {
+		if got := Count(in); got != want {
+			t.Errorf("Count(%d) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -81,7 +146,7 @@ func TestDockerCPUFallsBackToPerCPUUsageCount(t *testing.T) {
 }
 
 func TestRuncStatsDecodeAndCalculateMetrics(t *testing.T) {
-	const payload = `{"type":"stats","id":"worker","data":{"cpu":{"usage":{"total":500000000}},"memory":{"usage":{"usage":1000,"limit":10000},"raw":{"total_inactive_file":100}},"pids":{"current":3},"blkio":{"ioServiceBytesRecursive":[{"op":"Read","value":70},{"op":"Write","value":30}]}}}`
+	const payload = `{"type":"stats","id":"worker","data":{"cpu":{"usage":{"total":500000000,"user":300000000,"kernel":200000000}},"memory":{"usage":{"usage":1000,"limit":10000},"raw":{"total_inactive_file":100}},"pids":{"current":3,"limit":50},"blkio":{"ioServiceBytesRecursive":[{"op":"Read","value":70},{"op":"Write","value":30}]}}}`
 	var current runcEvent
 	if err := json.Unmarshal([]byte(payload), &current); err != nil {
 		t.Fatal(err)
@@ -92,7 +157,11 @@ func TestRuncStatsDecodeAndCalculateMetrics(t *testing.T) {
 	current.At = time.Unix(2, 0)
 	previous := runcEvent{At: time.Unix(0, 0)}
 	previous.Data.CPU.Usage.Total = 100_000_000
+	previous.Data.CPU.Usage.User = 100_000_000
 	got := runcMetrics(current, previous)
+	if !got.CPUSplit || got.CPUUser != 10 || got.CPUKernel != 10 || got.PIDsLimit != 50 {
+		t.Errorf("runC split = %v / %v (available %v), PID limit %d", got.CPUUser, got.CPUKernel, got.CPUSplit, got.PIDsLimit)
+	}
 	if !got.CPUAvailable || got.CPU != 20 {
 		t.Errorf("runC CPU = %v (available %v), want 20%%", got.CPU, got.CPUAvailable)
 	}
